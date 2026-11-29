@@ -208,8 +208,10 @@ async function applyInvoice(admin: SupabaseClient, u: Row, r: Record<string, unk
   }
   if (r.supplier && u.clerk_id) {
     const names = await knownNames(admin, u.clerk_id);
-    const sup = norm(String(r.supplier));
-    if (!names.some((n) => n && (sup.includes(n) || n.includes(sup)))) forBeamore.push(`Invoice is from "${r.supplier}", which isn't linked to this person yet (link it under Company links)`);
+    // titles and middle initials left out ("Mr Mark D Taylor" is Mark Taylor, 29 Nov 2026)
+    const bare = (s: string) => norm(String(s).replace(/\b(mr|mrs|ms|miss|dr)\b\.?/gi, " ").replace(/\b[a-z]\b\.?/gi, " "));
+    const sup = norm(String(r.supplier)), supBare = bare(String(r.supplier));
+    if (!names.some((n) => n && (sup.includes(n) || n.includes(sup) || (supBare && (supBare.includes(n) || n.includes(supBare)))))) forBeamore.push(`Invoice is from "${r.supplier}", which isn't linked to this person yet (link it under Company links)`);
   }
   const pence = (v: unknown) => (v === null || v === undefined ? null : Math.round(Number(v) * 100));
   // the clerk sent a corrected copy (same invoice number, or the same file name for the same month): the newer one
