@@ -101,7 +101,7 @@ export async function resolveSites(admin: SupabaseClient, clerkId: string, wordi
 }
 
 export async function writeInvoiceToDiary(admin: SupabaseClient, uploadId: string, dry = false): Promise<Outcome & { cells?: { ref: string; value: string; work: string; diary: string }[] }> {
-  const { data: u } = await admin.from("portal_uploads").select("id,receipt,clerk_id,sha256,ai_result,status,clerks(name)").eq("id", uploadId).single();
+  const { data: u } = await admin.from("portal_uploads").select("id,receipt,clerk_id,sha256,ai_result,status,file_name,received_at,clerks(name)").eq("id", uploadId).single();
   const clerkName = (u?.clerks as unknown as { name: string } | null)?.name;
   if (!u || !u.clerk_id || !clerkName) return { state: "not_applicable", note: "No clerk for this invoice" };
   const done = await admin.from("portal_diary_cells").select("id", { count: "exact", head: true }).eq("upload_id", uploadId);
@@ -116,7 +116,11 @@ export async function writeInvoiceToDiary(admin: SupabaseClient, uploadId: strin
   // set out by week instead of by date ("The Forum WC 2nd Nov 5 days @ £340", Damian Breen, 25 Nov 2026): that many
   // weekdays from the Monday of that week
   if (!visits.length) visits = weekVisits(ai);
-  const period = visits[0]?.date.slice(0, 7) ?? (/^\d{4}-\d{2}$/.test(ai.period ?? "") ? ai.period! : (ai.invoice_date ?? "").slice(0, 7));
+  let period = visits[0]?.date.slice(0, 7) ?? (/^\d{4}-\d{2}$/.test(ai.period ?? "") ? ai.period! : (ai.invoice_date ?? "").slice(0, 7));
+  // no date on it at all (Peter Restorick's "invoice 16 - November.pdf", Ronan 29 Nov 2026): the month named in the file
+  // name, in the year it was sent (a December name sent in January is last year's)
+  const fromName = !/^\d{4}-\d{2}$/.test(period) ? monthFromName((u as { file_name?: string | null }).file_name ?? "", (u as { received_at?: string }).received_at ?? new Date().toISOString()) : null;
+  if (fromName) { period = fromName; problems.push(`No date on the invoice: taken as ${fromName} from the file name`); }
   if (!/^\d{4}-\d{2}$/.test(period)) return { state: "needs_review", note: "Couldn't tell which month the invoice is for" };
   const { data: planRows } = await admin.from("diary_visits").select("visit_date,site_as_typed,days").eq("clerk_id", u.clerk_id).eq("side", "planned")
     .gte("visit_date", `${period}-01`).lt("visit_date", new Date(Date.UTC(+period.slice(0, 4), +period.slice(5), 1)).toISOString().slice(0, 10)).order("visit_date");
@@ -761,4 +765,15 @@ export function fitToPlan(plan: { date: string; site: string }[], ai: InvoiceAi,
     out.push({ date: d, site: fallback, half_days: Math.min(2, want - k * 2) });
   }
   return { visits: out, how: "days spread evenly over the month (nothing was planned in the diary)" };
+}
+
+const MONTH_WORDS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+/** "invoice 16 - November.pdf" received 2026-11-28 -> "2026-11". */
+export function monthFromName(name: string, receivedAt: string) {
+  const m = /\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b/i.exec(name);
+  if (!m) return null;
+  const mon = MONTH_WORDS.indexOf(m[1].toLowerCase()) + 1;
+  const y = Number(receivedAt.slice(0, 4)), recMon = Number(receivedAt.slice(5, 7));
+  const year = mon > recMon + 1 ? y - 1 : y;
+  return `${year}-${String(mon).padStart(2, "0")}`;
 }

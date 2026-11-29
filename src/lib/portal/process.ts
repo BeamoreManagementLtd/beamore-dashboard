@@ -279,8 +279,9 @@ export async function processUpload(admin: SupabaseClient, id: string) {
     await admin.from("portal_uploads").update({ ai_state: "skipped", status: "accepted" }).eq("id", u.id);
     return;
   }
-  const readable = /^(application\/pdf|image\/(jpeg|png|gif|webp))$/.test(u.mime ?? type);
-  if (!readable) { await admin.from("portal_uploads").update({ ai_state: "skipped", status: "needs_beamore", issues: [...u.issues, "Not a PDF or photo, so it couldn't be read automatically. Please look at it in Drive"] }).eq("id", u.id); return; }
+  // Word files too, for invoices (Mark Taylor, 27 Nov 2026)
+  const readable = /^(application\/pdf|image\/(jpeg|png|gif|webp))$/.test(u.mime ?? type) || ((u.mime ?? type) === "application/vnd.openxmlformats-officedocument.wordprocessingml.document" && /invoice/.test(u.kind));
+  if (!readable) { await admin.from("portal_uploads").update({ ai_state: "skipped", status: "needs_beamore", issues: [...u.issues, "Not a PDF, photo or Word invoice, so it couldn't be read automatically. Please look at it in Drive"] }).eq("id", u.id); return; }
   if (!aiConfigured()) { await admin.from("portal_uploads").update({ ai_state: "pending" }).eq("id", u.id); return; }
   if (!file) {
     const g = await driveClient(admin);

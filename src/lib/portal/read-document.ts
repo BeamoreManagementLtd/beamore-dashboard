@@ -104,12 +104,26 @@ const PROMPTS: Record<Kind, { schema: object; ask: string }> = {
 
 export function aiConfigured() { return !!process.env.ANTHROPIC_API_KEY; }
 
+export const DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+
+/** The words in a .docx, one paragraph or table cell per line (tables kept readable: cells split by " | "). */
+export async function docxText(file: Buffer) {
+  const JSZip = (await import("jszip")).default;
+  const xml = await (await JSZip.loadAsync(file)).file("word/document.xml")?.async("string");
+  if (!xml) throw new Error("This Word file has no text in it");
+  return xml.replace(/<\/w:tc>/g, " | ").replace(/<\/w:p>|<w:br\/>|<\/w:tr>/g, "\n").replace(/<w:tab\/>/g, "\t").replace(/<[^>]+>/g, "")
+    .replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, "\"").replace(/&apos;/g, "'").replace(/\n{3,}/g, "\n\n").trim();
+}
+
 export async function readDocument(kind: Kind, file: Buffer, mime: string): Promise<Record<string, unknown>> {
   if (!aiConfigured()) throw new Error("ANTHROPIC_API_KEY is not set");
   const client = new Anthropic();
   const p = PROMPTS[kind];
   const data = file.toString("base64");
-  const doc = mime === "application/pdf"
+  // a Word file (Mark Taylor's November invoice, 27 Nov 2026): its text, read as a plain-text document
+  const doc = mime === DOCX
+    ? { type: "document" as const, source: { type: "text" as const, media_type: "text/plain" as const, data: await docxText(file) } }
+    : mime === "application/pdf"
     ? { type: "document" as const, source: { type: "base64" as const, media_type: "application/pdf" as const, data } }
     : { type: "image" as const, source: { type: "base64" as const, media_type: (["image/png", "image/gif", "image/webp"].includes(mime) ? mime : "image/jpeg") as "image/jpeg", data } };
   const res = await client.messages.create({
