@@ -79,7 +79,14 @@ export async function resolveSites(admin: SupabaseClient, clerkId: string, wordi
       const words = w.toLowerCase().split(/[^a-z0-9]+/).filter((x) => x.length > 3 && !/^(the|and|school|primary|academy|college|site|road|street|centre)$/.test(x));
       const squash = (n: string) => n.toLowerCase().replace(/[^a-z0-9]/g, "");
       const hits = clerkSites.filter((n) => words.some((x) => squash(n).includes(x)));
+      // none of theirs: the one diary site of the clerk's usual kind (M&E or building) sharing the wording's name
+      // (Simon Lewis, 29 Nov 2026: "Pershore High School" is Pershore(M&E) for an M&E clerk; it was left to the AI,
+      // which wasn't sure, and the days went in as Brindley(M&E))
+      const me = clerkSites.filter((n) => /\(m&e\)/i.test(n)).length > clerkSites.length / 2;
+      const named = words.filter((x) => !/^(high|grammar|church|community|catholic|junior|infant|upper|lower|north|south|east|west|phase)$/.test(x));
+      const any = !hits.length && named.length ? names.filter((n) => named.some((x) => squash(n).includes(x)) && /\(m&e\)/i.test(n) === me) : [];
       if (hits.length === 1) { out.set(w, hits[0]); learnt.push([w, hits[0]]); }
+      else if (any.length === 1) { out.set(w, any[0]); learnt.push([w, any[0]]); }
       else ask.push(w);
     }
   }
