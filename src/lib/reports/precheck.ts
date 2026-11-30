@@ -4,7 +4,7 @@ import sharp from "sharp";
 import { driveClient } from "@/lib/google";
 import { readReport, photoStats, photoHashes, reusedCount, withoutTemplate, uncaptioned, unticked, uniformPhotos, trackerItems } from "./docx.mjs";
 import { checkReport } from "./check";
-import { judgeReport, isSpellingSlip } from "./pipeline";
+import { judgeReport, isSpellingSlip, type EarnedStandards } from "./pipeline";
 import { scoreTotal } from "./score";
 import { isMonthly, lastDiaryOfMonth, compareTrackers, trackerGapText } from "./monthly";
 import { conventionName } from "./naming.mjs";
@@ -124,7 +124,10 @@ export async function precheckOne(admin: SupabaseClient, id: string) {
   ai.spelling = (ai.spelling ?? []).filter((s) => isSpellingSlip(s.find, s.replace));
   const monthly = isMonthly({ file_name: pc.file_name, folder_name: folderName });
 
-  const j = await judgeReport({
+  // best practices met in this same report's earlier checks stay met (Ronan, 30 Nov 2026: adding to a report must not
+  // lose marks because the AI's yes/no call flipped)
+  const earned: EarnedStandards[] = (before3 ?? []).map((b) => { const f = (b.fixes ?? {}) as { standards?: Record<string, boolean>; words?: number }; return { standards: f.standards ?? null, words: f.words ?? null }; });
+  const j = await judgeReport({ earned,
     r, ai, kind: pc.kind, monthly, photoTarget: ((p?.details ?? {}) as { report_photos?: number }).report_photos ?? null, qualityOnly: (((p?.details ?? {}) as { quality_only_kinds?: string[] }).quality_only_kinds ?? []).includes(pc.kind), appendix: false, usual, reused, ourClient, endClient, stats, rawBytes: raw.length,
     sideways, wasUniform: uniform.wasUniform, rotated: 0, nameFixed, template, skipped: [], heldBack,
     findTrackerFile: async () => {
@@ -148,7 +151,7 @@ export async function precheckOne(admin: SupabaseClient, id: string) {
     issues: j.issues, clerk_points: j.clerkPoints,
     fixes: {
       spelling: ai.spelling.map((s) => ({ find: s.find, replace: s.replace })), wording: heldBack.map((s) => ({ find: s.find, replace: s.replace })),
-      score_parts: j.parts, words: j.words, photos: stats.count, mixed: !uniform.wasUniform, stretched: stats.stretched, sideways, renamed: nameFixed,
+      score_parts: j.parts, words: j.words, standards: ai.standards ?? null, photos: stats.count, mixed: !uniform.wasUniform, stretched: stats.stretched, sideways, renamed: nameFixed,
       report_number: ai.report_number, visit_date: ai.visit_date, mb: +(raw.length / 1e6).toFixed(1), beamore, summary: ai.summary,
     },
     storage_path: null,

@@ -438,7 +438,17 @@ export async function checkOne(admin: SupabaseClient, id: string) {
   // made straight into the clerk's own text, not left as red tracked changes: the report should look as if the clerk
   // wrote it that way; the dashboard lists every correction (Ronan, 18 Nov 2026)
   acceptOwnRevisions(r);
-  const { issues, words, prog, hs, trk, monthlyTracker, parts, clerkPoints } = await judgeReport({
+  // best practices this report already met: its own last check, and the clerk's pre-checks of the same file this week
+  const earned: EarnedStandards[] = [];
+  { const f = (rep.fixes ?? null) as { standards?: Record<string, boolean>; words?: number } | null;
+    if (rep.checked_at && f?.standards) earned.push({ standards: f.standards, words: f.words ?? null });
+    if (rep.clerk_id) {
+      const base = (n: string | null) => (n ?? "").replace(/\.docx?$/i, "").replace(/\s+/g, " ").trim().toLowerCase();
+      const mine = new Set([base(rep.file_name), base(rep.renamed_from)].filter(Boolean));
+      const { data: pcs } = await admin.from("report_prechecks").select("file_name,fixes").eq("clerk_id", rep.clerk_id).eq("status", "done").gte("created_at", new Date(Date.now() - 7 * 864e5).toISOString());
+      for (const pc of pcs ?? []) if (mine.has(base(pc.file_name))) { const pf = (pc.fixes ?? {}) as { standards?: Record<string, boolean>; words?: number }; if (pf.standards) earned.push({ standards: pf.standards, words: pf.words ?? null }); }
+    } }
+  const { issues, words, prog, hs, trk, monthlyTracker, parts, clerkPoints } = await judgeReport({ earned,
     r, ai, kind: rep.kind, monthly: isMonthly(rep), photoTarget: ((p?.details ?? {}) as { report_photos?: number }).report_photos ?? null, qualityOnly: (((p?.details ?? {}) as { quality_only_kinds?: string[] }).quality_only_kinds ?? []).includes(rep.kind), appendix: !!appendix, usual, reused, ourClient, endClient, stats, rawBytes: raw.length,
     sideways: sideways.length, wasUniform: uniform.wasUniform, rotated: rotated.length, nameFixed, template, skipped: spelt.skipped, heldBack,
     findTrackerFile: async () => {
@@ -526,6 +536,24 @@ type Report = Awaited<ReturnType<typeof readReport>>;
 type Stats = Awaited<ReturnType<typeof photoStats>>;
 type Ai = Awaited<ReturnType<typeof checkReport>>;
 
+export type EarnedStandards = { standards: Record<string, boolean> | null | undefined; words?: number | null };
+
+/**
+ * A best practice the same report met in an earlier check stays met, unless the report has since been cut down (Ronan,
+ * 30 Nov 2026: Peter Lord's Highams Park pre-check went 70 to 65 after he added more, because the AI's yes/no call on
+ * "checked against the drawings" and "seen v told" flipped although that text was still there). Only for a report that
+ * is at least 80% as long as when the practice was met; ticks are never taken away by this, only kept.
+ */
+export function keepEarnedStandards(ai: { standards?: Record<string, boolean> | null }, earned: EarnedStandards[] | undefined, words: number) {
+  if (!ai.standards || !earned?.length) return [] as string[];
+  const kept: string[] = [];
+  for (const e of earned) {
+    if (!e.standards || (e.words && words < 0.8 * e.words)) continue;
+    for (const k of STANDARD_KEYS) if (e.standards[k] === true && ai.standards[k] === false) { ai.standards[k] = true; kept.push(k); }
+  }
+  return kept;
+}
+
 /**
  * What the check makes of a report once the AI has read it: the points raised, the mark for each part and the
  * friendly suggestions for the clerk. Shared by the office's check (checkOne) and the clerk's own check before
@@ -536,12 +564,15 @@ export async function judgeReport(x: {
   stats: Stats; rawBytes: number; sideways: number; wasUniform: boolean; rotated: number; nameFixed: string | null; template: TemplateCheck | null;
   skipped: { find: string; replace: string }[]; heldBack: { find: string; replace: string; p: number | null }[];
   findTrackerFile: () => Promise<string | null>; monthlyGap: () => Promise<MonthlyTracker | null>;
+  /** best practices this same report met in earlier checks (the clerk's own and the office's), with its length then */
+  earned?: EarnedStandards[];
 }) {
   const { r, ai, monthly, appendix, usual, stats, ourClient, endClient } = x;
   const rank = { high: 0, medium: 1, low: 2 } as const;
   // not enough photos or not enough written, against the benchmark clerks' reports (weekly diaries: 35-57 photos,
   // 1,800-5,000 words); monthly reports aren't judged on this
   const words = r.paragraphs.reduce((n, p) => n + (p.text.match(/[A-Za-z]{2,}/g) ?? []).length, 0);
+  keepEarnedStandards(ai, x.earned, words);
   const min = x.kind === "me" ? { photos: 12, words: 800 } : { photos: 20, words: 1200 };
   // a small job's own photo target (projects.details.report_photos; Ronan, 26 Nov 2026: Ewell, about 20)
   const target = x.photoTarget ? (x.kind === "me" ? Math.min(20, x.photoTarget) : x.photoTarget) : null;
