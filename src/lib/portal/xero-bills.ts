@@ -29,7 +29,7 @@ type Ai = {
   xero?: BillOutcome & { at: string };
 };
 
-const words = (s: string) => s.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 3 && !/^(school|academy|college|primary|days?|from|with)$/.test(w));
+const words = (s: string) => s.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 3 && !/^(school|academy|college|primary|days?|from|with|attendance|building|buildings|visits?|inspections?|reports?|site|works|clerk|road|street|lane|house|services?|carry|carryout|below|dates)$/.test(w));
 const money = (n: number) => Math.round(n * 100) / 100;
 
 /** redo: a draft already made from this invoice gets its lines rebuilt in place (one line per project); approved bills are left alone */
@@ -156,6 +156,7 @@ export async function makeBill(admin: SupabaseClient, uploadId: string, opts: { 
   const add = (p: Proj, qty: number, rate: number) => { const k = `${p.id}|${rate}`; const m = merged.get(k); if (m) m.qty = Math.round((m.qty + qty) * 100) / 100; else merged.set(k, { p, qty, rate }); };
   const lines: Line[] = [];
   const lumps: string[] = [];
+  const later: { l: { text: string; amount_gbp: number | null }; amount: number; p: Proj | null; ps: { qty: number; rate: number }[] | null }[] = [];
   const priced = (ai.lines ?? []).filter((l) => Number(l.amount_gbp ?? 0) > 0);
   for (const l of priced) {
     let amount = Number(l.amount_gbp);
@@ -163,21 +164,40 @@ export async function makeBill(admin: SupabaseClient, uploadId: string, opts: { 
     if (vat && priced.length === 1 && ai.gross_gbp && ai.net_gbp && Math.abs(amount - Number(ai.gross_gbp)) < 0.05) amount = Number(ai.net_gbp);
     if (expenseLike(l.text, amount)) { lines.push({ Description: `${l.text} - ${monthLabel}`, Quantity: 1, UnitAmount: amount, AccountCode: account, TaxType: tax }); continue; }
     const t = l.text.toLowerCase();
-    const named = [...jobs].sort((a, b) => b.wording.length - a.wording.length).find((j) => j.project && t.includes(j.wording.toLowerCase()))
-      ?? jobs.find((j) => j.project && words(j.wording).some((w) => t.includes(w)));
+    // the job the line names: the whole wording, else the one with most of its distinctive words on the line (Peter
+    // Bertans, 30 Nov 2026: "Attendance to ... - Building" matched every job on the generic words)
+    const scored = jobs.map((j) => ({ j, n: (t.includes(j.wording.toLowerCase()) ? 10 : 0) + words(j.wording).filter((w) => t.includes(w)).length })).filter((x) => x.n > 0).sort((x, y) => y.n - x.n);
+    const best = scored[0]?.j;
+    const named = best?.project ? best : null;
     // a site the invoice reading couldn't link (Mark Prickett's "Northumberland College"): the clerk's projects in the
     // diary this month, by name
     const byName = !named ? [...diaryDays.keys()].map(projById).filter(Boolean).find((x) => words(String(x!.display_name ?? x!.name).replace(/\s\d{4}$/, "")).some((w) => t.includes(w))) : null;
     // a site on the line that isn't a project on the dashboard (Paul Hankin's St John Vianney): its own line under the
     // name on the invoice (no tracking code), never folded into another job
-    const unlinked = !named && !byName ? [...jobs].sort((a, b) => b.wording.length - a.wording.length).find((j) => !j.project && t.includes(j.wording.toLowerCase())) : null;
-    const p = (named?.project ?? byName ?? (unlinked ? { id: `site:${unlinked.wording}`, name: unlinked.wording.replace(/\.\s/g, " "), display_name: null, diary_aliases: null, is_dfe: null, folder_kind: null } : null) ?? only1) as Proj | null;
+    const unlinked = !named && !byName && best && !best.project ? best : null;
+    const p = (named?.project ?? byName ?? (unlinked ? { id: `site:${unlinked.wording}`, name: unlinked.wording.replace(/\.\s/g, " "), display_name: null, diary_aliases: null, is_dfe: null, folder_kind: null } : null) ?? (best ? null : only1)) as Proj | null;
     const dated = /\b\d{1,2}[.\/-]\d{1,2}(?:[.\/-]\d{2,4})?\b|\b\d{1,2}(?:st|nd|rd|th)\b/i.test(l.text);
     const ps = pairs(l.text, amount) ?? ((dated || /daily rate|day rate|visit|inspection/i.test(l.text)) && whole(amount) && amount >= 100 && amount <= 600 ? [{ qty: 1, rate: amount }] : null);
     if (p && ps) { for (const x of ps) add(p, x.qty, x.rate); continue; }
-    // no project on the line (several jobs on one line), or no days: split by the visits
+    later.push({ l, amount, p, ps });
+  }
+  // lines with no project of their own, once the named ones are placed: the clerk's diary days still unaccounted for
+  // (Margaret Jeffers-Carter's "£300 x 16": the projects whose days come to 16; Mark Prickett's "St Aidens")
+  for (const { l, amount, p, ps } of later) {
     const one = ps?.length === 1 ? ps[0] : null;
-    const parts = split(amount, one?.qty ?? null, one?.rate ?? null, p ? new Set([p.id]) : candidates);
+    if (one && !p) {
+      const used = new Map<string, number>(); for (const m of merged.values()) used.set(m.p.id, (used.get(m.p.id) ?? 0) + m.qty);
+      const left = [...diaryDays.entries()].map(([id, d]) => [id, Math.round((d - (used.get(id) ?? 0)) * 100) / 100] as const).filter(([id, d]) => d > 0 && projById(id));
+      // every set of those projects whose days come to the line's days; only an unambiguous one is used
+      const fits: (readonly [string, number])[][] = [];
+      for (let mask = 1; mask < 1 << Math.min(left.length, 12); mask++) {
+        const set = left.filter((_, i) => mask & (1 << i));
+        if (Math.abs(set.reduce((s2, [, d]) => s2 + d, 0) - one.qty) < 0.01) fits.push(set);
+      }
+      if (fits.length === 1) { for (const [id, d] of fits[0]) add(projById(id)! as Proj, d, one.rate); continue; }
+    }
+    // several jobs on one line, or no days: split by the visits (this invoice's jobs first, then all the diary's)
+    const parts = split(amount, one?.qty ?? null, one?.rate ?? null, p ? new Set([p.id]) : candidates) ?? (p ? null : split(amount, one?.qty ?? null, one?.rate ?? null, new Set()));
     if (parts) { for (const x of parts) add(x.p, x.qty, x.rate); continue; }
     lumps.push(`"${l.text}" (£${amount})`);
   }
