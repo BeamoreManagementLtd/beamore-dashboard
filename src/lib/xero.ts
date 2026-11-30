@@ -86,7 +86,10 @@ export async function xeroClient(admin: SupabaseClient) {
         cache: "no-store",
       });
       if (res.status === 429 && attempt < 2) { // rate limit: wait as told, then retry
-        await new Promise((r) => setTimeout(r, Number(res.headers.get("retry-after") ?? 5) * 1000));
+        const wait = Number(res.headers.get("retry-after") ?? 5);
+        // a long wait is Xero's daily limit: say so rather than hang until the server gives up (30 Nov 2026)
+        if (wait > 30) throw new Error(`Xero's limit on requests has been reached (${res.headers.get("x-rate-limit-problem") ?? "limit"}): try again in ${Math.ceil(wait / 60)} minutes`);
+        await new Promise((r) => setTimeout(r, wait * 1000));
         continue;
       }
       if (!res.ok) {
