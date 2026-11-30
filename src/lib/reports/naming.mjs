@@ -114,7 +114,16 @@ export function conventionName(current, siblings, visitDate, number) {
   const own = number && /^\d{1,4}$/.test(String(number).replace(/^0+/, "") || "0") ? +number : 0;
   // the number written in the report and the one the clerk gave the file agree: that's the number, never changed
   const agreed = own > 0 && leads && leading(current) === own;
-  const want = agreed ? own : own > 0 && own <= highest + 5 ? own : highest + 1;
+  let want = agreed ? own : own > 0 && own <= highest + 5 ? own : highest + 1;
+  // a number another report in the series already has is a number copied from last week's report, not this one's
+  // (Union Road, 30 Nov 2026: Margaret's "Report Nr 10" still said "Report No 9" inside, and the file was renamed to Nr 9):
+  // the clerk's own number from the file name if that's free, otherwise the next one
+  const used = new Set(same.map((p) => +p.parts[pos].num));
+  if (!agreed && used.has(want)) {
+    const mineParsed = parse(current);
+    const fileNum = mineParsed && mineParsed.skeleton === skel ? +mineParsed.parts[pos].num : leads ? leading(current) : 0;
+    want = fileNum > 0 && !used.has(fileNum) && fileNum <= highest + 5 ? fileNum : highest + 1;
+  }
   const width = latest.parts[pos].num.length, padded = latest.parts[pos].num.startsWith("0") || same.some((p) => p.parts[pos].num.startsWith("0"));
   const out = latest.parts.map((p, k) => (p.date ? writeDate(date, p.fmt) : k === pos ? (padded ? String(want).padStart(width, "0") : String(want)) : p.num ?? p.text)).join("");
   return `${out}${ext}` === current ? null : `${out}${ext}`;

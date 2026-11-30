@@ -497,7 +497,15 @@ export async function checkOne(admin: SupabaseClient, id: string) {
     // the date written in the report wins; otherwise the one already worked out from its name or the diary stays
     ...(ai.visit_date && /^\d{4}-\d{2}-\d{2}$/.test(ai.visit_date) && rep.visit_date_source !== "manual" ? { visit_date: ai.visit_date, visit_date_source: "report" }
       : !rep.visit_date && nameDate && !Number.isNaN(Date.parse(nameDate)) ? { visit_date: nameDate, visit_date_source: "name" } : {}),
-    report_number: ai.report_number, clerk_name: ai.clerk_name,
+    // the number written in the report repeats last week's (copied over, Union Road 30 Nov 2026: "Report No 9" in a file
+    // named "Report Nr 10"): the number in the file's name is this report's, so the page and the email subject say 10
+    report_number: (() => {
+      const norm = (s: string | null | undefined) => String(s ?? "").replace(/^(no\.?|nr\.?|r)\s*/i, "").replace(/^0+(?=\d)/, "").trim();
+      if (!lastWeek?.report_number || norm(ai.report_number) !== norm(lastWeek.report_number as string)) return ai.report_number;
+      const m = /^\s*0*(\d{1,4})(?!\d)/.exec(checkedName) ?? /\b(?:Nr|No|Report)\.?\s*0*(\d{1,4})(?!\d)/i.exec(checkedName);
+      return m && m[1] !== norm(ai.report_number) ? m[1] : ai.report_number;
+    })(),
+    clerk_name: ai.clerk_name,
     // no clerk from the job: the one named in the report ("Antony Larkins" is Tony Larkins), so it's counted and linked
     // the report names the job's other clerk (its M&E clerk, say): credited to them
     ...(rep.clerk_id && ai.clerk_name && p ? await (async () => { const ids = [p.clerk_id, p.clerk_me_id].filter((x): x is string => !!x && x !== rep.clerk_id); if (!ids.length) return {}; const { data: others } = await admin.from("clerks").select("id,name").in("id", ids); const c = clerkForName(ai.clerk_name, others ?? []); return c ? { clerk_id: c.id, kind: c.id === p.clerk_me_id ? "me" : "building" } : {}; })() : {}),
