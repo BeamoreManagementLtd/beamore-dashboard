@@ -285,7 +285,7 @@ export async function makePendingBills(admin: SupabaseClient) {
     if (o.state === "created") made++;
   }
   // bills made before the attachment permission was given: attach the invoice now
-  const { data: noFile } = await admin.from("portal_uploads").select("id,file_name,mime,drive_file_id,ai_result").in("kind", ["invoice", "company_invoice"]).eq("ai_result->xero->>state", "created").like("ai_result->xero->>note", "%couldn't be attached%").limit(10);
+  const { data: noFile } = await admin.from("portal_uploads").select("id,file_name,mime,drive_file_id,ai_result").in("kind", ["invoice", "company_invoice"]).eq("ai_result->xero->>state", "created").like("ai_result->xero->>note", "%couldn't be attached%").limit(30);
   if (noFile?.length) {
     const xero = await xeroClient(admin);
     const g = await driveClient(admin);
@@ -295,7 +295,10 @@ export async function makePendingBills(admin: SupabaseClient) {
       try {
         await xero.attach(`Invoices/${x.bill_id}`, safeName(r.file_name), Buffer.from(await g.download(r.drive_file_id)), r.mime || "application/pdf");
         await admin.from("portal_uploads").update({ ai_result: { ...(r.ai_result as object), xero: { ...x, note: `${x.note.split(" (the invoice file couldn't be attached")[0]} (invoice attached)`, at: new Date().toISOString() } } }).eq("id", r.id);
-      } catch { break; } // still not allowed: try again next time
+      } catch (e) {
+        // Xero's limit or a lost connection: try them all again next time; one bad file mustn't hold up the rest (30 Nov 2026)
+        if (/limit|429|token|not connected|ECONN|fetch failed/i.test(String(e))) break;
+      }
     }
   }
   return made;
