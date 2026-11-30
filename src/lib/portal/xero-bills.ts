@@ -107,10 +107,14 @@ export async function makeBill(admin: SupabaseClient, uploadId: string, opts: { 
   // and the unit price for each"). The visits per project come from the diary (this clerk's charged days that month,
   // which is where this invoice was written), else from the visits read off the invoice. A line that can't be split
   // so that it still adds up exactly waits for a person rather than going in as one lump.
-  const { data: dv } = await admin.from("diary_visits").select("project_id,days").eq("clerk_id", u.clerk_id).eq("side", "charged")
+  const { data: dv } = await admin.from("diary_visits").select("project_id,days,site_as_typed").eq("clerk_id", u.clerk_id).eq("side", "charged")
     .gte("visit_date", `${period}-01`).lt("visit_date", new Date(Date.UTC(+period.slice(0, 4), +period.slice(5), 1)).toISOString().slice(0, 10)).not("project_id", "is", null);
   const diaryDays = new Map<string, number>();
   for (const v of dv ?? []) diaryDays.set(v.project_id as string, (diaryDays.get(v.project_id as string) ?? 0) + Number(v.days ?? 0));
+  // what the diary pays the clerk a day on each project (from its Rates tab), to tell apart projects with the same days
+  const { data: payRows } = await admin.from("rates").select("site_as_typed,pay").in("site_as_typed", [...new Set((dv ?? []).map((v) => v.site_as_typed as string))]);
+  const payOf = new Map<string, Set<number>>();
+  for (const v of dv ?? []) { const r = (payRows ?? []).find((x) => x.site_as_typed === v.site_as_typed); if (r?.pay != null) payOf.set(v.project_id as string, (payOf.get(v.project_id as string) ?? new Set<number>()).add(Number(r.pay))); }
   const invoiceDays = new Map<string, number>();
   for (const v of ai.visits ?? []) { const p = jobs.find((j) => j.wording === v.site.trim())?.project; if (p) invoiceDays.set(p.id, (invoiceDays.get(p.id) ?? 0) + (Number(v.half_days) || 2) / 2); }
   // the diary's projects too (one with no diary aliases isn't in the list above)
@@ -142,6 +146,8 @@ export async function makeBill(admin: SupabaseClient, uploadId: string, opts: { 
     if (!found.length) for (const m of text.matchAll(/£?\s*([\d,]+(?:\.\d+)?)\s*[x×]\s*£?\s*([\d,]+(?:\.\d+)?)/gi)) {
       const a = num(m[1]), b = num(m[2]); found.push(a > b ? { qty: b, rate: a } : { qty: a, rate: b });
     }
+    // "£157.50 x 1 (Four Oaks Snagging 1/2 Day)": half a day at the day rate
+    if (found.length === 1 && found[0].qty === 1 && /\b(1\/2|half)[\s-]*day/i.test(text) && Math.abs(found[0].rate - amount) < 0.02) return [{ qty: 0.5, rate: money(amount * 2) }];
     if (found.length && Math.abs(found.reduce((s, f) => s + f.qty * f.rate, 0) - amount) < 0.02) return found;
     const nx = /\b(\d+(?:\.\d+)?)\s*x\b(?!\s*£?\d)/i.exec(text); // "5x (1 day)": the rate is what's left
     // not when the line also gives a rate that doesn't add up (Carl Smith's "4 x Days @ £350" for five dates and £1,750):
@@ -194,7 +200,10 @@ export async function makeBill(admin: SupabaseClient, uploadId: string, opts: { 
         const set = left.filter((_, i) => mask & (1 << i));
         if (Math.abs(set.reduce((s2, [, d]) => s2 + d, 0) - one.qty) < 0.01) fits.push(set);
       }
-      if (fits.length === 1) { for (const [id, d] of fits[0]) add(projById(id)! as Proj, d, one.rate); continue; }
+      // more than one: the set whose projects the diary pays at this line's rate (Margaret: £300 x 16, £310 x 4, £315 x 5)
+      const atRate = fits.filter((set) => set.every(([id]) => payOf.get(id)?.has(one.rate)));
+      const fit = fits.length === 1 ? fits[0] : atRate.length === 1 ? atRate[0] : null;
+      if (fit) { for (const [id, d] of fit) add(projById(id)! as Proj, d, one.rate); continue; }
     }
     // several jobs on one line, or no days: split by the visits (this invoice's jobs first, then all the diary's)
     const parts = split(amount, one?.qty ?? null, one?.rate ?? null, p ? new Set([p.id]) : candidates) ?? (p ? null : split(amount, one?.qty ?? null, one?.rate ?? null, new Set()));
