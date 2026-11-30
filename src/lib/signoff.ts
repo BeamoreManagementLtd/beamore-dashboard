@@ -95,7 +95,7 @@ export async function prepareDrafts(admin: SupabaseClient, m: string, { test = f
   const get = await xeroClient(admin);
   const [rows, { data: projects }, { data: rates }, { data: linked }, invoices] = await Promise.all([
     monthComparison(admin, m),
-    admin.from("projects").select("id,name,display_name,diary_aliases,is_dfe,folder_kind"),
+    admin.from("projects").select("id,name,display_name,diary_aliases,is_dfe,folder_kind,dfe_project_number"),
     admin.from("rates").select("site_as_typed,charge"),
     admin.from("invoices").select("number,project_id").not("project_id", "is", null),
     allInvoices(get, addDays(m, -150)),

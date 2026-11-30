@@ -78,7 +78,7 @@ export async function makeBill(admin: SupabaseClient, uploadId: string, opts: { 
   const monthLabel = `${MONTHS[Number(period.slice(5)) - 1]} ${period.slice(0, 4)}`;
   const wordings = [...new Set((ai.visits ?? []).map((v) => v.site.trim()).filter(Boolean))];
   const { map } = wordings.length ? await resolveSites(admin, u.clerk_id, wordings) : { map: new Map<string, string | null>() };
-  const { data: projects } = await admin.from("projects").select("id,name,display_name,diary_aliases,is_dfe,folder_kind").not("diary_aliases", "is", null);
+  const { data: projects } = await admin.from("projects").select("id,name,display_name,diary_aliases,is_dfe,folder_kind,dfe_project_number").not("diary_aliases", "is", null);
   const projectOfSite = (site: string | null | undefined) => site ? (projects ?? []).find((p) => (p.diary_aliases as string[] ?? []).some((a) => a.toLowerCase() === site.toLowerCase())) ?? null : null;
   const jobs = wordings.map((w) => ({ wording: w, project: projectOfSite(map.get(w)) }));
 
@@ -119,7 +119,7 @@ export async function makeBill(admin: SupabaseClient, uploadId: string, opts: { 
   for (const v of ai.visits ?? []) { const p = jobs.find((j) => j.wording === v.site.trim())?.project; if (p) invoiceDays.set(p.id, (invoiceDays.get(p.id) ?? 0) + (Number(v.half_days) || 2) / 2); }
   // the diary's projects too (one with no diary aliases isn't in the list above)
   const missing = [...diaryDays.keys()].filter((id) => !(projects ?? []).some((p) => p.id === id));
-  const extra = missing.length ? (await admin.from("projects").select("id,name,display_name,diary_aliases,is_dfe,folder_kind").in("id", missing)).data ?? [] : [];
+  const extra = missing.length ? (await admin.from("projects").select("id,name,display_name,diary_aliases,is_dfe,folder_kind,dfe_project_number").in("id", missing)).data ?? [] : [];
   const projById = (id: string) => [...(projects ?? []), ...extra].find((p) => p.id === id) ?? null;
   const onInvoice = new Set(jobs.map((j) => j.project?.id).filter(Boolean) as string[]);
   const whole = (n: number) => Math.abs(n * 2 - Math.round(n * 2)) < 0.001; // a day rate in whole pounds or 50p
@@ -181,7 +181,7 @@ export async function makeBill(admin: SupabaseClient, uploadId: string, opts: { 
     // a site on the line that isn't a project on the dashboard (Paul Hankin's St John Vianney): its own line under the
     // name on the invoice (no tracking code), never folded into another job
     const unlinked = !named && !byName && best && !best.project ? best : null;
-    const p = (named?.project ?? byName ?? (unlinked ? { id: `site:${unlinked.wording}`, name: unlinked.wording.replace(/\.\s/g, " "), display_name: null, diary_aliases: null, is_dfe: null, folder_kind: null } : null) ?? (best ? null : only1)) as Proj | null;
+    const p = (named?.project ?? byName ?? (unlinked ? { id: `site:${unlinked.wording}`, name: unlinked.wording.replace(/\.\s/g, " "), display_name: null, diary_aliases: null, is_dfe: null, folder_kind: null, dfe_project_number: null } : null) ?? (best ? null : only1)) as Proj | null;
     const dated = /\b\d{1,2}[.\/-]\d{1,2}(?:[.\/-]\d{2,4})?\b|\b\d{1,2}(?:st|nd|rd|th)\b/i.test(l.text);
     const ps = pairs(l.text, amount) ?? ((dated || /daily rate|day rate|visit|inspection/i.test(l.text)) && whole(amount) && amount >= 100 && amount <= 600 ? [{ qty: 1, rate: amount }] : null);
     if (p && ps) { for (const x of ps) add(p, x.qty, x.rate); continue; }

@@ -23,9 +23,10 @@ type Option = { TrackingOptionID: string; Name: string; Status: string };
 type Category = { TrackingCategoryID: string; Name: string; Status: string; Options: Option[] };
 
 const SCHOOLISH = /\b(school|academy|college|primary|high|grammar|sixth form|infant|junior|SEN|PRU)\b/i;
-/** Education = DfE, or a school/college job (folder type or name). */
-export function isEducation(p: { is_dfe?: boolean | null; folder_kind?: string | null; display_name?: string; name?: string }) {
-  return !!p.is_dfe || p.folder_kind === "dfe" || p.folder_kind === "school" || SCHOOLISH.test(p.display_name ?? p.name ?? "");
+/** Education = DfE (flagged, or with a DfE project number such as SRP1052 or FE001), or a school/college job
+ *  (folder type or name). Houghal (FE001) was filed under Other because only the flag was looked at (Ronan, 30 Nov 2026). */
+export function isEducation(p: { is_dfe?: boolean | null; dfe_project_number?: string | null; folder_kind?: string | null; display_name?: string | null; name?: string | null }) {
+  return !!p.is_dfe || !!p.dfe_project_number?.trim() || p.folder_kind === "dfe" || p.folder_kind === "school" || SCHOOLISH.test(p.display_name ?? p.name ?? "");
 }
 
 /** Both categories as they are in Xero now (Other may still be called "Project" before the first run). */
@@ -58,7 +59,7 @@ export async function setupProjectTracking(admin: SupabaseClient) {
     const since = new Date(Date.now() - 92 * 864e5).toISOString().slice(0, 10);
     const soon = new Date(Date.now() + 30 * 864e5).toISOString().slice(0, 10), visitSince = new Date(Date.now() - 60 * 864e5).toISOString().slice(0, 10);
     const [{ data: projs }, { data: vis }, { data: recent }] = await Promise.all([
-      admin.from("projects").select("id,display_name,stage,start_date,stage_changed_at,is_dfe,folder_kind"),
+      admin.from("projects").select("id,display_name,stage,start_date,stage_changed_at,is_dfe,folder_kind,dfe_project_number"),
       admin.from("project_visit_summary").select("project_id,last_visit,charged_visits"),
       admin.from("invoices").select("project_id,issued").gte("issued", since).not("project_id", "is", null),
     ]);
