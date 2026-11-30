@@ -345,6 +345,7 @@ export async function writeInvoiceToDiary(admin: SupabaseClient, uploadId: strin
   }
   const calc = /<(?:\w+:)?calcPr\b[^>]*\/>/.exec(wbXml);
   if (calc) zip.file("xl/workbook.xml", wbXml.replace(calc[0], calc[0].replace(/\s+(fullCalcOnLoad|forceFullCalc)="[^"]*"/g, "").replace(/\/>$/, ' fullCalcOnLoad="1"/>')));
+  await dropCalcChain(zip);
   const out = await zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE", compressionOptions: { level: 6 } });
 
   // ---- last check that nobody saved the diary meanwhile, then save as a new version and confirm it arrived
@@ -684,6 +685,7 @@ export async function undoInvoiceInDiary(admin: SupabaseClient, uploadId: string
   }
   const calc = /<(?:\w+:)?calcPr\b[^>]*\/>/.exec(wbXml);
   if (calc) zip.file("xl/workbook.xml", wbXml.replace(calc[0], calc[0].replace(/\s+(fullCalcOnLoad|forceFullCalc)="[^"]*"/g, "").replace(/\/>$/, ' fullCalcOnLoad="1"/>')));
+  await dropCalcChain(zip);
   const out = await zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE", compressionOptions: { level: 6 } });
   const now = await g.json<{ headRevisionId: string }>(`files/${fileId}`, { fields: "headRevisionId", supportsAllDrives: "true" });
   if (now.headRevisionId !== meta.headRevisionId) throw new Error("The diary changed while preparing; try again");
@@ -783,4 +785,16 @@ export function monthFromName(name: string, receivedAt: string) {
   const y = Number(receivedAt.slice(0, 4)), recMon = Number(receivedAt.slice(5, 7));
   const year = mon > recMon + 1 ? y - 1 : y;
   return `${year}-${String(mon).padStart(2, "0")}`;
+}
+
+/** Excel's list of formula cells (xl/calcChain.xml) goes stale when a formula cell is overwritten or cleared, and Excel
+ *  then refuses the file ("We found a problem with some content", 30 Nov 2026). The diary is recalculated in full on
+ *  opening anyway (fullCalcOnLoad), so the list is simply dropped and Excel rebuilds it. */
+async function dropCalcChain(zip: { file: (p: string, d?: string) => any; remove: (p: string) => unknown }) {
+  if (!zip.file("xl/calcChain.xml")) return;
+  zip.remove("xl/calcChain.xml");
+  const ct = await zip.file("[Content_Types].xml")?.async("string");
+  if (ct) zip.file("[Content_Types].xml", ct.replace(/<Override[^>]*PartName="\/xl\/calcChain\.xml"[^>]*\/>/, ""));
+  const rp = "xl/_rels/workbook.xml.rels", rels = await zip.file(rp)?.async("string");
+  if (rels) zip.file(rp, rels.replace(/<Relationship[^>]*Target="(?:\/xl\/)?calcChain\.xml"[^>]*\/>/, ""));
 }
