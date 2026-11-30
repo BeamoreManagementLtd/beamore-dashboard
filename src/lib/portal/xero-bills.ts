@@ -247,7 +247,9 @@ export async function makeBill(admin: SupabaseClient, uploadId: string, opts: { 
     Invoices: [{
       Type: "ACCPAY", Status: "DRAFT", Contact: { ContactID: co.xero_contact_id }, InvoiceNumber: number, Date: date,
       // the same payment terms as the last bill (else the supplier's own terms in Xero)
-      ...(termDays !== null && termDays >= 0 && termDays <= 90 ? { DueDate: new Date(Date.parse(date) + termDays * 86400000).toISOString().slice(0, 10) } : {}),
+      // the supplier's own terms (from their last bill); with none, 14 days after the month end (Ronan, 30 Nov 2026)
+      DueDate: termDays !== null && termDays >= 0 && termDays <= 90 ? new Date(Date.parse(date) + termDays * 86400000).toISOString().slice(0, 10)
+        : new Date(Date.UTC(+period.slice(0, 4), +period.slice(5), 14)).toISOString().slice(0, 10),
       // a reference that names the month is carried on with this month's
       ...(prevFull?.Reference && new RegExp(MONTHS.join("|")).test(prevFull.Reference) ? { Reference: prevFull.Reference.replace(new RegExp(`(${MONTHS.join("|")})\\s+\\d{4}`), monthLabel) } : {}),
       // the amounts here are before VAT
