@@ -58,9 +58,10 @@ export async function makeBill(admin: SupabaseClient, uploadId: string, opts: { 
 
   // already in Xero (entered by hand, or made here before)?
   const safe = number.replace(/"/g, "");
-  const have = await xero<{ Invoices: { InvoiceID: string; InvoiceNumber: string; Status: string }[] }>("Invoices", { where: `Type=="ACCPAY" AND Contact.ContactID==Guid("${co.xero_contact_id}") AND InvoiceNumber=="${safe}"` });
+  const have = await xero<{ Invoices: { InvoiceID: string; InvoiceNumber: string; Status: string; AmountPaid?: number }[] }>("Invoices", { where: `Type=="ACCPAY" AND Contact.ContactID==Guid("${co.xero_contact_id}") AND InvoiceNumber=="${safe}"` });
   const dup = have.Invoices.find((i) => i.Status !== "DELETED" && i.Status !== "VOIDED");
-  const redoId = opts.redo && dup?.Status === "DRAFT" ? dup.InvoiceID : null;
+  // drafts, and approved bills nothing has been paid on yet (Ronan, 30 Nov 2026: Codex had approved most of November)
+  const redoId = opts.redo && dup && (dup.Status === "DRAFT" || dup.Status === "SUBMITTED" || (dup.Status === "AUTHORISED" && !Number(dup.AmountPaid ?? 0))) ? dup.InvoiceID : null;
   if (dup && !redoId) return { state: "exists", note: `Already in Xero as bill ${dup.InvoiceNumber} (${dup.Status.toLowerCase()})`, bill_id: dup.InvoiceID, number: dup.InvoiceNumber };
 
   // the clerk's last bill is the starting point, like "Copy" in Xero (Ronan, 25 Nov 2026): its account, VAT setting,
@@ -97,7 +98,8 @@ export async function makeBill(admin: SupabaseClient, uploadId: string, opts: { 
   type Line = { Description: string; Quantity: number; UnitAmount: number; AccountCode: string; TaxType: string; Tracking?: { Name: string; Option: string }[] };
   type Proj = NonNullable<(typeof jobs)[number]["project"]>;
   const lineFor = (p: Proj, qty: number, rate: number): Line => ({
-    Description: `${p.display_name ?? p.name} - ${monthLabel}`, Quantity: qty, UnitAmount: rate, AccountCode: account, TaxType: tax,
+    // just the project name (Ronan, 27 Nov 2026: "On the second one, there should be just the project name")
+    Description: String(p.name ?? p.display_name).replace(/\s\d{4}$/, ""), Quantity: qty, UnitAmount: rate, AccountCode: account, TaxType: tax,
     ...(optionFor(p) ? { Tracking: optionFor(p) } : {}),
   });
   // ALWAYS one line per project, with the project's name, its number of visits and the day rate (Ronan, 27 Nov 2026:

@@ -25,7 +25,7 @@ export async function GET(req: NextRequest) {
   }
   const dry = sp.get("dry") === "1", from = Number(sp.get("from") ?? 0), count = Math.min(Number(sp.get("count") ?? 8), 15);
   const { data } = await admin.from("portal_uploads").select("id,ai_result,clerks(name)").in("kind", ["invoice", "company_invoice"])
-    .eq("ai_result->xero->>state", "created").order("received_at").range(from, from + count - 1);
+    .eq("period", sp.get("period") ?? "2026-11").is("deleted_at", null).neq("status", "deleted").order("received_at").range(from, from + count - 1);
   const out = [];
   for (const u of data ?? []) {
     const o = await makeBill(admin, u.id, { redo: true, dry }).catch((e) => ({ state: "error", note: e instanceof Error ? e.message : String(e) }) as const);
