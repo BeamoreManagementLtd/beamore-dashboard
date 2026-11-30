@@ -790,7 +790,7 @@ export function monthFromName(name: string, receivedAt: string) {
 /** Excel's list of formula cells (xl/calcChain.xml) goes stale when a formula cell is overwritten or cleared, and Excel
  *  then refuses the file ("We found a problem with some content", 30 Nov 2026). The diary is recalculated in full on
  *  opening anyway (fullCalcOnLoad), so the list is simply dropped and Excel rebuilds it. */
-async function dropCalcChain(zip: { file: (p: string, d?: string) => any; remove: (p: string) => unknown }) {
+async function dropCalcChain(zip: JSZip) {
   if (!zip.file("xl/calcChain.xml")) return;
   zip.remove("xl/calcChain.xml");
   const ct = await zip.file("[Content_Types].xml")?.async("string");
