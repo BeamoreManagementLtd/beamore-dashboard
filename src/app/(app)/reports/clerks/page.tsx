@@ -2,6 +2,7 @@ import Link from "next/link";
 import { requireProfile } from "@/lib/auth";
 import { createServiceClient } from "@/lib/supabase/server";
 import { fd } from "@/lib/format";
+import { TeamTrend } from "./team-trend";
 import { loadWeek, average, marksLost, mondayOf, lastWeek, weekBefore, weekAfter, weekLabel, type Review } from "@/lib/reports/weekly-review";
 
 export const dynamic = "force-dynamic";
@@ -50,6 +51,7 @@ export default async function ClerkReviews({ searchParams }: { searchParams: Pro
           {monday < thisWeek && <Link className="btn small" href={`/reports/clerks?week=${weekAfter(monday)}`}>Week after →</Link>}
         </div>
       </div>
+      <TeamTrend thisWeek={thisWeek} selected={monday} />
       <section className="panel tbl-wrap">
         {!rows.length ? <p className="empty">No reports uploaded that week.</p> : (
           <>
