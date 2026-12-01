@@ -239,12 +239,14 @@ export default async function Reports({ searchParams }: { searchParams: Promise<
       )}
 
       <h2>{monthLabel(monthStart)}: how quickly reports get out</h2>
-      <div className="grid2">
+      {/* the scorecard's ten columns need the full width: side by side with the team table they spilled out of
+          their panel and under it (1 Dec 2026); the table scrolls sideways on a narrow screen */}
+      <div style={{ display: "grid", gap: 16 }}>
         <section className="panel">
           <h3>Clerks: scorecard</h3>
           <p className="small muted">Days from visit to upload, reports late, issues and spelling fixes per report, the average quality score (100 = nothing needed fixing), and how many of the team&apos;s {STANDARD_KEYS.length} best practices their reports hit, with the one they miss most.</p>
           {!byClerk.size ? <p className="empty">No reports this month yet.</p> : (
-            <table><thead><tr><th>Clerk</th><th className="num">Reports</th><th className="num">Average days</th><th className="num">Late</th><th className="num">Issues per report</th><th className="num">Spelling fixes</th><th className="num" title="Average quality score out of 100: how little needed fixing">Score</th><th className="num" title={`Of the team's best practices: ${STANDARD_KEYS.map((s) => STANDARDS[s].label).join(", ")}`}>Best practice</th><th>Most missed</th><th title="Last five reports against the five before (six months); click for their graph">Trend</th></tr></thead>
+            <div className="tbl-wrap"><table><thead><tr><th>Clerk</th><th className="num">Reports</th><th className="num">Average days</th><th className="num">Late</th><th className="num">Issues per report</th><th className="num">Spelling fixes</th><th className="num" title="Average quality score out of 100: how little needed fixing">Score</th><th className="num" title={`Of the team's best practices: ${STANDARD_KEYS.map((s) => STANDARDS[s].label).join(", ")}`}>Best practice</th><th>Most missed</th><th title="Last five reports against the five before (six months); click for their graph">Trend</th></tr></thead>
               <tbody>{[...byClerk].sort((a, b) => (b[1].timed ? b[1].days / b[1].timed : 0) - (a[1].timed ? a[1].days / a[1].timed : 0)).map(([k, x]) => (
                 <tr key={k}><td>{k}</td><td className="num">{x.n}</td><td className={`num ${x.timed && x.days / x.timed > clerkDays ? "neg" : ""}`}>{x.timed ? (x.days / x.timed).toFixed(1) : "—"}</td>
                   <td className={`num ${x.late ? "neg" : ""}`}>{x.late}</td><td className="num">{(x.issues / x.n).toFixed(1)}</td><td className="num">{x.spelling}</td><td className={`num ${x.scored && x.score / x.scored < 65 ? "neg" : ""}`}>{x.scored ? Math.round(x.score / x.scored) : "—"}</td>
@@ -252,7 +254,7 @@ export default async function Reports({ searchParams }: { searchParams: Promise<
                   <td className="small">{(() => { const top = (Object.entries(x.missed) as [StandardKey, number][]).sort((a, b) => b[1] - a[1])[0]; return top ? STANDARDS[top[0]].label : "—"; })()}</td>
                   <td className="small">{(() => { const tr = trendFor(k); if (!tr) return "—"; const label = { up: "↑ better", down: "↓ worse", steady: "→ steady", new: "too few yet" }[tr.dir];
                     const el = <span className={tr.dir === "down" ? "neg" : tr.dir === "up" ? "pos" : "muted"}>{label}</span>; return tr.id ? <Link href={`/personnel/${tr.id}`}>{el}</Link> : el; })()}</td></tr>
-              ))}</tbody></table>
+              ))}</tbody></table></div>
           )}
         </section>
         <section className="panel">
