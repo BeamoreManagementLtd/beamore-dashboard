@@ -150,7 +150,8 @@ export default async function Reports({ searchParams }: { searchParams: Promise<
     <>
       <div className="head">
         <div><h1>Reports</h1><p>Every Word report clerks upload is checked by AI (spelling fixed as tracked changes, photos made smaller, issues noted), then checked and sent from here.</p></div>
-        <div className="row"><Link className="btn primary" href="/reports/tracker">Report tracker</Link><form action={refreshReports}><button className="btn">Look for new reports now</button></form><Link className="btn" href="/reports/settings">Standard email &amp; settings</Link></div>
+        <div className="row"><Link className="btn primary" href="/reports/tracker">Report tracker</Link>{/* Ronan, 1 Dec 2026: no more emails to clerks about each report; Andy K goes through each clerk's week with them
+            on a call instead. Up here beside the tracker so it's easy to find */}<Link className="btn primary" href="/reports/clerks" title="Each clerk's reports for the week, their scores and a summary to go through with them on a call">Clerk reviews</Link><form action={refreshReports}><button className="btn">Look for new reports now</button></form><Link className="btn" href="/reports/settings">Standard email &amp; settings</Link></div>
       </div>
       {error && <p className="callout bad">{error}</p>}
       {refreshed && <p className="callout info">Looked just now: {refreshed}.</p>}
@@ -200,14 +201,6 @@ export default async function Reports({ searchParams }: { searchParams: Promise<
             })}</tbody>
           </table></HScroll>
         )}
-      </section>
-
-      {/* Ronan, 1 Dec 2026: no more emails to clerks about each report (they were getting too many); Andy K goes through
-          each clerk's week with them on the phone instead, from one summary per clerk */}
-      <section className="panel row" style={{ justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
-        <div><h2 style={{ margin: 0 }}>Clerk reviews</h2>
-          <p className="small muted" style={{ margin: 0 }}>Each clerk&apos;s reports for the week, their scores and a summary of what&apos;s costing them marks, to go through with them on a call.</p></div>
-        <Link className="btn" href="/reports/clerks">Open clerk reviews</Link>
       </section>
 
       {!!missing.size && (
