@@ -4,12 +4,13 @@ import sharp from "sharp";
 import { driveClient } from "@/lib/google";
 import { readReport, photoStats, photoHashes, reusedCount, withoutTemplate, uncaptioned, unticked, uniformPhotos, trackerItems } from "./docx.mjs";
 import { checkReport } from "./check";
-import { judgeReport, isSpellingSlip, type EarnedStandards } from "./pipeline";
+import { judgeReport, isSpellingSlip, isBothRight, type EarnedStandards } from "./pipeline";
 import { scoreTotal } from "./score";
 import { isMonthly, lastDiaryOfMonth, compareTrackers, trackerGapText } from "./monthly";
 import { conventionName } from "./naming.mjs";
 import { templateBits, compareTemplate, pickLast, type TemplateCheck } from "./template";
 import { feedbackEmail, type FeedbackReport } from "./feedback-email";
+import { strengthenEarlier } from "./photo-prints";
 
 export const PRECHECK_BUCKET = "report-prechecks";
 const DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
@@ -47,6 +48,11 @@ export async function precheckOne(admin: SupabaseClient, id: string) {
   const counts = (earlier ?? []).slice(0, 5).map((e) => e.photo_count).filter((n): n is number => typeof n === "number");
   const usual = counts.length >= 2 ? Math.round(counts.reduce((a, b) => a + b, 0) / counts.length) : null;
   await photoHashes(r, sharp, stats); // fingerprints each photo (p.hash), for the template check
+  // the folder the job's reports go in (from the last one), for the file name pattern and a tracker kept beside them
+  const folderId = prev?.folder_id ?? null, folderName = prev?.folder_name ?? "";
+  const g = folderId || prev ? await driveClient(admin).catch(() => null) : null;
+  // last weeks' reports fingerprinted the new way, so fresh site shots aren't taken for template pictures or reused ones
+  if (g) await strengthenEarlier(admin, (fid) => g.download(fid), earlier).catch(() => 0);
   // the job's template pictures (DfE logos and the like) aren't photos: not counted, not "reused", not "too small"
   const tpl = withoutTemplate(stats, (earlier ?? []).map((e) => e.photo_hashes as string[] | null));
   stats = tpl.stats;
@@ -64,10 +70,6 @@ export async function precheckOne(admin: SupabaseClient, id: string) {
   for (const ph of picked) {
     try { thumbs.push(await sharp(await r.zip.file(ph.path)!.async("nodebuffer"), { failOn: "none" }).rotate().resize({ width: 320, height: 320, fit: "inside" }).jpeg({ quality: 55 }).toBuffer()); } catch { /* skip */ }
   }
-  // the folder the job's reports go in (from the last one), for the file name pattern and a tracker kept beside them
-  const folderId = prev?.folder_id ?? null, folderName = prev?.folder_name ?? "";
-  const g = folderId || prev ? await driveClient(admin).catch(() => null) : null;
-
   // started from last week's checked report, with the office's changes kept?
   let template: TemplateCheck | null = null;
   if (g && earlier?.length) {
@@ -120,6 +122,7 @@ export async function precheckOne(admin: SupabaseClient, id: string) {
   }
   const sideways = new Set((ai.rotate ?? []).map((t) => t.photo)).size;
   const uniform = uniformPhotos(r, stats, await r.zip.file("word/_rels/document.xml.rels")!.async("string"));
+  ai.spelling = (ai.spelling ?? []).filter((s) => !isBothRight(s.find, s.replace));
   const heldBack = (ai.spelling ?? []).filter((s) => !isSpellingSlip(s.find, s.replace));
   ai.spelling = (ai.spelling ?? []).filter((s) => isSpellingSlip(s.find, s.replace));
   const monthly = isMonthly({ file_name: pc.file_name, folder_name: folderName });

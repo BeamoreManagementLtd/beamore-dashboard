@@ -13,6 +13,11 @@ export function shrinkPhotos(r: Report, sharp: typeof Sharp, stats: PhotoStats):
 export function trackSpelling(r: Report, fixes: { p: number; find: string; replace: string }[]): { applied: number; skipped: { p: number; find: string; replace: string }[] };
 export function addComments(r: Report, comments: { p: number | null; text: string }[]): Promise<number>;
 export function photoHashes(r: Report, sharp: typeof Sharp, stats: PhotoStats): Promise<string[]>;
+export function pictureHash(buf: Buffer, sharp: typeof Sharp): Promise<string>;
+export function isStrongHash(h: unknown): boolean;
+export function samePicture(a: string | null | undefined, b: string | null | undefined): boolean;
+export const SAME_PICTURE: number;
+export const SAME_PICTURE_STRONG: number;
 export function reusedCount(now: string[] | null | undefined, before: string[] | null | undefined): number;
 export function withoutTemplate(stats: PhotoStats, earlierHashLists: (string[] | null | undefined)[]): { stats: PhotoStats; hashes: string[]; template: number };
 export function uncaptioned(r: Report): number;

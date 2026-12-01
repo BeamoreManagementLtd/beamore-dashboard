@@ -3,6 +3,7 @@ import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import { startPrecheck, finishPrecheck } from "./actions";
+import { jobFromFileName } from "@/lib/reports/job-from-file";
 
 /**
  * Check a draft report before putting it in Google Drive (Ronan, 18 Nov 2026). Choose the job and the Word file; it
@@ -18,10 +19,15 @@ export function PrecheckBox({ jobs, disabled }: { jobs: { id: string; name: stri
   async function send(files: FileList | File[]) {
     const f = Array.from(files)[0];
     if (!f) return;
-    if (!job) return setMsg({ state: "error", text: "Please choose the job first." });
-    setMsg({ state: "sending", text: `Uploading ${f.name}… the check then takes a few minutes.` });
+    // the file's own name decides the job when it names one of the clerk's jobs
+    const named = jobFromFileName(f.name, jobs);
+    const use = named?.id ?? job;
+    if (!use) return setMsg({ state: "error", text: "Please choose the job first." });
+    if (named && named.id !== job) setJob(named.id);
+    const switched = named && job && named.id !== job ? ` The file name says ${named.name}, so it's being checked as that job.` : "";
+    setMsg({ state: "sending", text: `Uploading ${f.name}… the check then takes a few minutes.${switched}` });
     try {
-      const s = await startPrecheck({ projectId: job, fileName: f.name, bytes: f.size });
+      const s = await startPrecheck({ projectId: use, fileName: f.name, bytes: f.size });
       if (!s.ok) return setMsg({ state: "error", text: s.message });
       const type = f.type || "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
       const { error } = await createClient().storage.from("report-prechecks").uploadToSignedUrl(s.path, s.token, f, { contentType: type });

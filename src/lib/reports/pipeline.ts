@@ -5,6 +5,7 @@ import { driveClient } from "@/lib/google";
 import { visitDateFor } from "./visit-date.mjs";
 import { projectMatcher } from "@/lib/project-match";
 import { sendReportEmail } from "@/lib/google-user";
+import { strengthenEarlier } from "./photo-prints";
 import { readReport, photoStats, shrinkPhotos, trackSpelling, saveReport, setLabelValue, nearText, photoHashes, reusedCount, withoutTemplate, uncaptioned, unticked, rotatePhoto, fixPhotoShapes, uniformPhotos, healthSafety, issuesTracker, trackerItems, cleanCopy, acceptOwnRevisions, withoutOwnMarks } from "./docx.mjs";
 import { isMonthly, lastDiaryOfMonth, compareTrackers, trackerGapText } from "./monthly";
 import { recordReportFiles } from "./tracker";
@@ -34,6 +35,15 @@ import { STANDARDS, STANDARD_KEYS } from "./standards";
  * and punctuation pass, and swapping one word or name for another doesn't.
  */
 const GRAMMAR_SWAPS = [["was", "were"], ["is", "are"], ["has", "have"], ["their", "there", "theyre", "they"], ["its", "it"], ["to", "too", "two"], ["then", "than"], ["your", "youre"], ["whose", "whos"], ["affect", "effect"], ["a", "an"], ["this", "these"], ["that", "those"], ["does", "do"], ["did", "done"]].map((g) => new Set(g));
+/**
+ * Spellings that are both right in UK English, so never a slip either way (Alan Wilcox, 30 Nov 2026: "advisers" in the
+ * DfE's own wording on the form's front page was flagged as a slip on one run and not the next).
+ */
+const BOTH_RIGHT = [["adviser", "advisor"], ["advisers", "advisors"], ["judgement", "judgment"], ["acknowledgement", "acknowledgment"], ["focused", "focussed"], ["focusing", "focussing"], ["enquiry", "inquiry"], ["enquiries", "inquiries"], ["install", "instal"], ["installment", "instalment"], ["learned", "learnt"], ["spelled", "spelt"], ["dreamed", "dreamt"], ["burned", "burnt"], ["spoiled", "spoilt"], ["towards", "toward"], ["amongst", "among"], ["whilst", "while"], ["e-mail", "email"], ["on-site", "onsite"], ["sub-contractor", "subcontractor"], ["sub-contractors", "subcontractors"]].map((g) => new Set(g));
+export function isBothRight(find: string, replace: string) {
+  const a = find.toLowerCase().trim(), b = replace.toLowerCase().trim();
+  return a !== b && BOTH_RIGHT.some((g) => g.has(a) && g.has(b));
+}
 export function isSpellingSlip(find: string, replace: string) {
   const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9\s]/g, " ").split(/\s+/).filter(Boolean);
   const a = norm(find), b = norm(replace);
@@ -119,14 +129,14 @@ const sameName = (name: string) => name.replace(/\.(docx?|pdf)$/i, "").toLowerCa
   .split(/[^a-z0-9]+/).filter((w) => w && !/^(no|nr|number|rev[a-z]?)$/.test(w)).map((w) => w.replace(/^0+(?=\d)/, "")).sort().join(" ");
 const base = (name: string) => name.replace(/\.(docx?|pdf)$/i, "").toLowerCase().replace(/\s*\(\d+\)\s*$/, "").replace(/(\s+copy)+$/, "").replace(/[^a-z0-9]/g, "");
 
-type DriveFile = { id: string; name: string; parents?: string[]; createdTime: string; modifiedTime: string };
+type DriveFile = { id: string; name: string; parents?: string[]; createdTime: string; modifiedTime: string; headRevisionId?: string };
 type Folder = { id: string; name: string; parents?: string[] };
 
 async function listAll(g: Awaited<ReturnType<typeof driveClient>>, q: string) {
   const out: DriveFile[] = [];
   let pageToken: string | undefined;
   do {
-    const r = await g.json<{ files: DriveFile[]; nextPageToken?: string }>("files", { q, fields: "nextPageToken,files(id,name,parents,createdTime,modifiedTime)", pageSize: "1000", includeItemsFromAllDrives: "true", supportsAllDrives: "true", ...(pageToken ? { pageToken } : {}) });
+    const r = await g.json<{ files: DriveFile[]; nextPageToken?: string }>("files", { q, fields: "nextPageToken,files(id,name,parents,createdTime,modifiedTime,headRevisionId)", pageSize: "1000", includeItemsFromAllDrives: "true", supportsAllDrives: "true", ...(pageToken ? { pageToken } : {}) });
     out.push(...r.files); pageToken = r.nextPageToken;
   } while (pageToken);
   return out;
@@ -189,11 +199,14 @@ export async function scanReports(admin: SupabaseClient) {
     // M&E by its folder, or by its name when a job keeps all reports in one folder (Preece House "74 - M&E Clerk of Works
     // Report" was credited to the building clerk, 17 Nov 2026)
     const kind = /m&e|mep/i.test(rf.name) || /\bm&e\b|\bmep\b|^\s*me\s?\d/i.test(f.name) ? "me" : "building";
-    const { data: existing } = await admin.from("reports").select("id,status,checked_at").eq("drive_file_id", f.id).maybeSingle();
+    const { data: existing } = await admin.from("reports").select("id,status,checked_at,checked_revision").eq("drive_file_id", f.id).maybeSingle();
     if (existing) {
       // the clerk changed their original after it was checked: say so (the checked copy may be out of date)
       // (the checker's own changes in Word count too, so this only says so, worded for both)
-      const changedAfter = existing.checked_at && Date.parse(f.modifiedTime) > Date.parse(existing.checked_at) + 5 * 60_000 && ["ready", "failed"].includes(existing.status);
+      // a rename alone changes the modified time but not the content (Alan Wilcox's Bramhall 09 and 10 renamed back, 1 Dec
+      // 2026), so the same revision as the checked one isn't a change
+      const sameContent = !!f.headRevisionId && f.headRevisionId === existing.checked_revision;
+      const changedAfter = existing.checked_at && !sameContent && Date.parse(f.modifiedTime) > Date.parse(existing.checked_at) + 5 * 60_000 && ["ready", "failed"].includes(existing.status);
       // folder names kept current too: a folder renamed in Drive (e.g. "MEP Diaries" to "M&E Diaries") would send the Word helper
       // to a path that no longer exists (16 Nov 2026)
       await admin.from("reports").update({ file_name: f.name, folder_id: rf.id, folder_name: rf.name.trim(), project_folder_id: pf.id, project_folder_name: pf.name, modified_at: f.modifiedTime, ...(changedAfter ? { error: "The report has been changed since it was checked (by the clerk, or in Word here). If the clerk has sent a new version, Check again: the new version is checked, keeping any changes made in Word." } : {}) }).eq("id", existing.id);
@@ -340,10 +353,12 @@ export async function checkOne(admin: SupabaseClient, id: string) {
   const since = new Date(Date.now() - 21 * 864e5).toISOString().slice(0, 10);
   const { data: visits } = rep.project_id ? await admin.from("diary_visits").select("visit_date,side,clerks(name)").eq("project_id", rep.project_id).gte("visit_date", since).order("visit_date") : { data: [] };
   void [...new Set((visits ?? []).map((v) => `${v.visit_date} ${(v.clerks as unknown as { name?: string } | null)?.name ?? ""}${v.side === "planned" ? " (planned)" : ""}`.trim()))];
-  const { data: earlier } = rep.project_id ? await admin.from("reports").select("report_number,visit_date,text_snapshot,photo_hashes,photo_count").eq("project_id", rep.project_id).eq("kind", rep.kind).neq("id", id).not("checked_at", "is", null).order("uploaded_at", { ascending: false }).limit(5) : { data: [] };
+  const { data: earlier } = rep.project_id ? await admin.from("reports").select("id,drive_file_id,report_number,visit_date,text_snapshot,photo_hashes,photo_count").eq("project_id", rep.project_id).eq("kind", rep.kind).neq("id", id).not("checked_at", "is", null).order("uploaded_at", { ascending: false }).limit(5) : { data: [] };
   const counts = (earlier ?? []).map((e) => e.photo_count).filter((n): n is number => typeof n === "number");
   const usual = counts.length >= 2 ? Math.round(counts.reduce((a, b) => a + b, 0) / counts.length) : null;
   const hashes = await photoHashes(r, sharp, stats);
+  // last weeks' reports fingerprinted the new way, so fresh site shots aren't taken for template pictures or reused ones
+  await strengthenEarlier(admin, (fid) => g.download(fid), earlier ?? []).catch(() => 0);
   // the job's template pictures (DfE logos and the like) aren't photos: not counted, not "reused", not "too small"
   const tpl = withoutTemplate(stats, (earlier ?? []).map((e) => e.photo_hashes as string[] | null));
   stats = tpl.stats;
@@ -432,6 +447,7 @@ export async function checkOne(admin: SupabaseClient, id: string) {
   // and each one is counted to see whether a clerk is improving (Ronan, 16 Nov 2026)
   // only real spelling slips: the AI once "corrected" Swift cladding to Swisspearl cladding (16 Nov 2026), so a fix
   // must stay close to what was written (a typo, doubled word, capital, punctuation), never a different word
+  ai.spelling = (ai.spelling ?? []).filter((s) => !isBothRight(s.find, s.replace));
   const heldBack = (ai.spelling ?? []).filter((s) => !isSpellingSlip(s.find, s.replace));
   ai.spelling = (ai.spelling ?? []).filter((s) => isSpellingSlip(s.find, s.replace));
   const spelt = trackSpelling(r, ai.spelling);

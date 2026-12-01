@@ -441,23 +441,47 @@ export async function addComments(r, comments) {
   return add.length;
 }
 
-/** A small fingerprint of each photo shown (8x8 brightness pattern), to spot photos reused from earlier reports. */
+/**
+ * A fingerprint of each photo shown, to spot photos reused from earlier reports and the job's template pictures: the old
+ * 8x8 brightness pattern (16 hex) followed by a 16x16 edge pattern (64 hex). The 8x8 one alone couldn't tell wide site
+ * shots apart, sky on top and ground below all look the same (Alan Wilcox, Bramhall 11, 30 Nov 2026: 6 of his 37 photos,
+ * all taken that day, were taken for template pictures and he was told to aim for 35). Edge patterns of different photos
+ * are 86+ bits apart; the same picture re-saved is 0-2. Older reports only have the 16-hex part.
+ */
 export async function photoHashes(r, sharp, stats) {
   const out = [];
   for (const p of stats.list.filter((x) => x.used)) {
     try {
-      const px = await sharp(await r.zip.file(p.path).async("nodebuffer"), { failOn: "none" }).rotate().resize(8, 8, { fit: "fill" }).greyscale().raw().toBuffer();
-      const avg = px.reduce((a, b) => a + b, 0) / px.length;
-      let bits = ""; for (const v of px) bits += v > avg ? "1" : "0";
-      const hash = BigInt(`0b${bits}`).toString(16).padStart(16, "0");
-      p.hash = hash;
-      out.push(hash);
+      const buf = await r.zip.file(p.path).async("nodebuffer");
+      p.hash = await pictureHash(buf, sharp);
+      out.push(p.hash);
     } catch { /* unreadable */ }
   }
   return out;
 }
 
+/** The fingerprint of one picture (see photoHashes). */
+export async function pictureHash(buf, sharp) {
+  const px = await sharp(buf, { failOn: "none" }).rotate().resize(8, 8, { fit: "fill" }).greyscale().raw().toBuffer();
+  const avg = px.reduce((a, b) => a + b, 0) / px.length;
+  let bits = ""; for (const v of px) bits += v > avg ? "1" : "0";
+  const g = await sharp(buf, { failOn: "none" }).rotate().resize(17, 16, { fit: "fill" }).greyscale().raw().toBuffer();
+  let edges = ""; for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) edges += g[y * 17 + x] > g[y * 17 + x + 1] ? "1" : "0";
+  return BigInt(`0b${bits}`).toString(16).padStart(16, "0") + BigInt(`0b${edges}`).toString(16).padStart(64, "0");
+}
+
 const hashDist = (a, b) => { let x = BigInt(`0x${a}`) ^ BigInt(`0x${b}`), n = 0; while (x) { n += Number(x & 1n); x >>= 1n; } return n; };
+/** Has this fingerprint the 16x16 edge pattern too (reports checked from 1 Dec 2026)? */
+export const isStrongHash = (h) => typeof h === "string" && h.length >= 80;
+/**
+ * The same picture? With both edge patterns: 20 bits of 256 at most. With an older 8x8 one only: 1 bit of 64 at most
+ * (3 bits caught a fresh photo of the same view taken each week: Alan Wilcox, Sandbach 03, 20 Nov 2026).
+ */
+export function samePicture(a, b) {
+  if (!a || !b) return false;
+  if (isStrongHash(a) && isStrongHash(b)) return hashDist(a.slice(16, 80), b.slice(16, 80)) <= SAME_PICTURE_STRONG;
+  return hashDist(a.slice(0, 16), b.slice(0, 16)) <= SAME_PICTURE;
+}
 
 /**
  * Pictures that are part of the job's report template (the DfE logo on the front, the tracker page and the back page),
@@ -467,8 +491,12 @@ const hashDist = (a, b) => { let x = BigInt(`0x${a}`) ^ BigInt(`0x${b}`), n = 0;
  * Returns the stats without them, the photos' own fingerprints, and how many were left out.
  */
 export function withoutTemplate(stats, earlierHashLists) {
-  const lists = (earlierHashLists ?? []).filter((l) => Array.isArray(l) && l.length);
-  const inList = (h, l) => l.some((b) => hashDist(h, b) <= SAME_PICTURE);
+  let lists = (earlierHashLists ?? []).filter((l) => Array.isArray(l) && l.length);
+  // with two or more earlier reports fingerprinted the new way, only they are used: an old 8x8 fingerprint of a wide site
+  // shot matches most other wide site shots, so a fresh photo looked like a template picture (Alan Wilcox, 30 Nov 2026)
+  const strong = lists.filter((l) => l.some(isStrongHash));
+  if (strong.length >= 2) lists = strong;
+  const inList = (h, l) => l.some((b) => samePicture(h, b));
   const isTemplate = (p) => {
     if (!p.used || !p.hash || !lists.length) return false;
     const n = lists.filter((l) => inList(p.hash, l)).length;
@@ -488,9 +516,10 @@ export function withoutTemplate(stats, earlierHashLists) {
  * 20 Nov 2026: 3 new photos called reused).
  */
 export const SAME_PICTURE = 1;
+export const SAME_PICTURE_STRONG = 20;
 export function reusedCount(now, before) {
   if (!now?.length || !before?.length) return 0;
-  return now.filter((h) => before.some((b) => hashDist(h, b) <= SAME_PICTURE)).length;
+  return now.filter((h) => before.some((b) => samePicture(h, b))).length;
 }
 
 /** Photos with no words beside them (in their table cell, or their paragraph and the one after). */
