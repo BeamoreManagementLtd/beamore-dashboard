@@ -38,6 +38,7 @@ export default async function ClerkWeek({ params, searchParams }: { params: Prom
   const scored = rs.filter((r) => r.score !== null);
   const avg = average(rs), before = average(prev);
   const lost = marksLost(rs);
+  const lostBefore = new Map(marksLost(prev).map((x) => [x.label, x.avgLost]));
   const practices = practicesMissed(rs);
   const stale = !!review?.summary && scored.some((r) => !review.summary_reports.includes(r.id));
   // every issue on the week's reports, grouped by theme, most common theme first
@@ -82,6 +83,16 @@ export default async function ClerkWeek({ params, searchParams }: { params: Prom
           <>
             <p style={{ margin: 0 }}>{review.summary.overall}</p>
             {!!review.summary.strengths.length && <div><h3 style={{ margin: "4px 0" }}>Doing well</h3><ul style={{ margin: 0 }}>{review.summary.strengths.map((s, k) => <li key={k}>{s}</li>)}</ul></div>}
+            {/* against the week before (Ronan, 1 Dec 2026): what they improved, and what was raised then and still isn't sorted */}
+            {review.summary.compared && (
+              <div className="grid2">
+                <div><h3 style={{ margin: "4px 0" }} className="pos">Better than the week before</h3>
+                  {review.summary.improved?.length ? <ul style={{ margin: 0 }}>{review.summary.improved.map((s, k) => <li key={k}>{s}</li>)}</ul> : <p className="small muted" style={{ margin: 0 }}>Nothing clearly better yet.</p>}</div>
+                <div><h3 style={{ margin: "4px 0" }} className="neg">Still not sorted from the week before</h3>
+                  {review.summary.not_addressed?.length ? <ul style={{ margin: 0 }}>{review.summary.not_addressed.map((s, k) => <li key={k}>{s}</li>)}</ul> : <p className="small muted" style={{ margin: 0 }}>Everything raised the week before has been picked up.</p>}</div>
+              </div>
+            )}
+            {review.summary.compared === undefined && prev.some((r) => r.score !== null) && <p className="small muted" style={{ margin: 0 }}>Written before the comparison with the week before was added: write it again to see what they improved and what they still haven&apos;t sorted.</p>}
             {!!review.summary.themes.length && <div><h3 style={{ margin: "4px 0" }}>To go through</h3>
               <ol style={{ margin: 0, paddingLeft: 20, display: "flex", flexDirection: "column", gap: 8 }}>{review.summary.themes.map((th, k) => (
                 <li key={k}><b>{th.title}</b><div>{th.what}</div><div className="small"><b>Instead:</b> {th.fix}</div>
@@ -139,6 +150,8 @@ export default async function ClerkWeek({ params, searchParams }: { params: Prom
               <td style={{ width: 220 }}>{x.label}</td>
               <td style={{ width: "40%" }}><div style={{ background: "var(--line)", borderRadius: 4, height: 10 }}><div style={{ width: `${Math.round(x.share * 100)}%`, background: x.share >= 0.3 ? "var(--bad)" : x.share >= 0.1 ? "var(--warn)" : "var(--good)", height: 10, borderRadius: 4 }} /></div></td>
               <td className="num small" style={{ whiteSpace: "nowrap" }}>−{x.avgLost.toFixed(1)} of {x.of}</td>
+              <td className="num small" style={{ whiteSpace: "nowrap" }} title="Average lost per report the week before">{(() => { const b = lostBefore.get(x.label); if (b === undefined) return <span className="muted">—</span>; const d = x.avgLost - b;
+                return <span className={d < -0.4 ? "pos" : d > 0.4 ? "neg" : "muted"}>{d < -0.4 ? "better" : d > 0.4 ? "worse" : "same"} (−{b.toFixed(1)} before)</span>; })()}</td>
               <td className="small muted">{x.tips[0] ?? ""}</td>
             </tr>
           ))}</tbody></table>

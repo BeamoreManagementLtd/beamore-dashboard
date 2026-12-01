@@ -17,7 +17,13 @@ export type WeekReport = {
   id: string; clerk_id: string; file_name: string; status: string; kind: string | null; visit_date: string | null; uploaded_at: string;
   score: number | null; issues: Issue[]; clerk_points: string[]; parts: ScorePart[]; standards: StandardsMet | null; byParts: boolean; job: string;
 };
-export type Summary = { overall: string; strengths: string[]; themes: { title: string; what: string; fix: string; reports: string[] }[] };
+export type Summary = {
+  overall: string; strengths: string[]; themes: { title: string; what: string; fix: string; reports: string[] }[];
+  /** against the week before (Ronan, 1 Dec 2026): what they've got better at, and what was raised then and still isn't sorted */
+  improved?: string[]; not_addressed?: string[]; compared?: boolean;
+};
+/** The week before, to compare against: its reports, its summary if one was written, and what was agreed on the call. */
+export type PrevWeek = { rs: WeekReport[]; summary: Summary | null; notes: string | null };
 export type Review = { clerk_id: string; week_start: string; summary: Summary | null; summary_at: string | null; summary_reports: string[]; called_at: string | null; called_by: string | null; notes: string | null };
 
 const day = (d: string, n: number) => new Date(Date.parse(d + "T00:00:00Z") + n * 864e5).toISOString().slice(0, 10);
@@ -87,8 +93,10 @@ export function themeOf(i: Issue) {
 }
 
 const SCHEMA = {
-  type: "object", additionalProperties: false, required: ["overall", "strengths", "themes"],
+  type: "object", additionalProperties: false, required: ["overall", "strengths", "themes", "improved", "not_addressed"],
   properties: {
+    improved: { type: "array", items: { type: "string" }, description: "Things raised the week before that are better this week, each with the evidence (empty if there was no week before)" },
+    not_addressed: { type: "array", items: { type: "string" }, description: "Things raised the week before (or agreed on the call) that still aren't sorted this week, each with an example (empty if there was no week before)" },
     overall: { type: "string", description: "Two or three plain sentences: how the week's reports went overall, for Andy to open the call with" },
     strengths: { type: "array", items: { type: "string" }, description: "One to three things the clerk did well this week, specific" },
     themes: {
@@ -107,8 +115,17 @@ const SCHEMA = {
 };
 
 /** The AI's summary of one clerk's week: the patterns that cost them marks, not one-off slips. */
-export async function writeSummary(clerkName: string, monday: string, rs: WeekReport[]): Promise<Summary> {
+export async function writeSummary(clerkName: string, monday: string, rs: WeekReport[], prev?: PrevWeek): Promise<Summary> {
   const lost = marksLost(rs);
+  const pscored = (prev?.rs ?? []).filter((r) => r.score !== null);
+  const before = !pscored.length ? "" : [
+    `# The week before (${weekLabel(weekBefore(monday))}): ${pscored.length} report${pscored.length === 1 ? "" : "s"}, average ${average(pscored) ?? "not scored"}`,
+    `Where the marks went then (average lost per report): ${marksLost(pscored).filter((x) => x.avgLost >= 0.5).map((x) => `${x.label} ${x.avgLost.toFixed(1)} of ${x.of}`).join("; ") || "very little"}.`,
+    ...(prev?.notes ? [`Agreed with the clerk on the call: ${prev.notes}`] : []),
+    ...(prev?.summary?.themes?.length
+      ? ["What was to be gone through with them:", ...prev.summary.themes.map((t) => `- ${t.title}: ${t.what}`)]
+      : ["Main points raised on those reports:", ...pscored.flatMap((r) => r.issues.filter((i) => i.severity !== "low").slice(0, 6).map((i) => `- ${r.file_name}: ${i.text}`)).slice(0, 40)]),
+  ].join("\n");
   const lines = rs.map((r) => [
     `## ${r.file_name} (${r.job}${r.visit_date ? `, visit ${r.visit_date}` : ""}): score ${r.score ?? "not checked yet"}`,
     ...r.parts.filter((p) => p.got < p.of).map((p) => `- ${p.label} ${p.got}/${p.of}: ${p.note}${p.improve ? `. ${p.improve}` : ""}`),
@@ -121,12 +138,18 @@ Write a short summary Andy can read in a minute before the call:
 - overall: two or three sentences on how the week went.
 - strengths: one to three specific things done well.
 - themes: the three to five main things to go through, the ones that cost the most marks or come up on more than one report, most important first. Leave out one-off small slips. Each with a short real example from the reports and what to do instead.
+- improved: compared with the week before (below), what they've got better at, each with the evidence. Empty if there's no week before.
+- not_addressed: what was raised the week before (or agreed on the call) and still isn't sorted this week, each with an example. Empty if there's no week before. Only count something as not addressed if this week's reports show it again.
 
 Where the marks went across the week (average lost per report): ${lost.filter((x) => x.avgLost >= 0.5).map((x) => `${x.label} ${x.avgLost.toFixed(1)} of ${x.of}`).join("; ") || "very little"}.
 
 Plain UK English, friendly and practical, no jargon, no bold or bullet symbols in the text. Don't name other clerks.
 
-${lines}`;
+# This week
+
+${lines}
+
+${before || "(No reports the week before to compare with.)"}`;
   const res = await new Anthropic().messages.create({
     model: AI_MODEL, max_tokens: 2500,
     output_config: { effort: "low", format: { type: "json_schema", schema: SCHEMA } },
@@ -135,15 +158,18 @@ ${lines}`;
   const t = res.content.find((b) => b.type === "text");
   if (!t || t.type !== "text") throw new Error("No summary came back");
   const s = JSON.parse(t.text) as Summary;
-  return { overall: s.overall ?? "", strengths: (s.strengths ?? []).slice(0, 3), themes: (s.themes ?? []).slice(0, 5) };
+  return { overall: s.overall ?? "", strengths: (s.strengths ?? []).slice(0, 3), themes: (s.themes ?? []).slice(0, 5), improved: pscored.length ? (s.improved ?? []).slice(0, 5) : [], not_addressed: pscored.length ? (s.not_addressed ?? []).slice(0, 5) : [], compared: !!pscored.length };
 }
 
 /** Writes (or writes again) one clerk's summary for a week and saves it. */
 export async function saveSummary(admin: SupabaseClient, clerkId: string, monday: string) {
-  const [{ data: c }, rs] = await Promise.all([admin.from("clerks").select("name").eq("id", clerkId).single(), loadWeek(admin, monday, clerkId)]);
+  const [{ data: c }, rs, prs, { data: pr }] = await Promise.all([
+    admin.from("clerks").select("name").eq("id", clerkId).single(), loadWeek(admin, monday, clerkId), loadWeek(admin, weekBefore(monday), clerkId),
+    admin.from("clerk_reviews").select("summary,notes").eq("clerk_id", clerkId).eq("week_start", weekBefore(monday)).maybeSingle(),
+  ]);
   const scored = rs.filter((r) => r.score !== null);
   if (!scored.length) return null;
-  const summary = await writeSummary(c?.name ?? "the clerk", monday, scored);
+  const summary = await writeSummary(c?.name ?? "the clerk", monday, scored, { rs: prs, summary: (pr?.summary ?? null) as Summary | null, notes: pr?.notes ?? null });
   const { error } = await admin.from("clerk_reviews").upsert({ clerk_id: clerkId, week_start: monday, summary, summary_at: new Date().toISOString(), summary_reports: scored.map((r) => r.id), updated_at: new Date().toISOString() }, { onConflict: "clerk_id,week_start" });
   if (error) throw new Error(error.message);
   return summary;
