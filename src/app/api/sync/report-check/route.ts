@@ -14,6 +14,7 @@ export async function GET(request: NextRequest) {
   const secret = process.env.CRON_SECRET;
   if (!secret || request.headers.get("authorization") !== `Bearer ${secret}`)
     return NextResponse.json({ error: "unauthorised" }, { status: 401 });
+  const started = Date.now();
   const admin = createServiceClient();
   const { data: run } = await admin.from("sync_runs").insert({ source: "report-check" }).select("id").single();
   try {
@@ -27,7 +28,10 @@ export async function GET(request: NextRequest) {
     const chased = working ? await chaseMissing(admin, new Date().toISOString().slice(0, 10), await loadHolidays()).catch(() => 0) : 0;
     // clerks who chose to see their AI feedback: an email from ai@beamore.co.uk when a report's feedback is ready
     const fb = working ? await notifyAiFeedback(admin).catch(() => ({ sent: 0, waiting: false })) : { sent: 0, waiting: false };
-    const message = `${scan.found} new reports, ${scan.done} now have a PDF; ${check.checked} checked${check.failed ? `, ${check.failed} failed` : ""}${chased ? `; ${chased} clerk${chased === 1 ? "" : "s"} chased for missing reports` : ""}${fb.sent ? `; ${fb.sent} AI feedback email${fb.sent === 1 ? "" : "s"}` : ""}${fb.waiting ? "; AI feedback emails waiting: Gmail can't send as ai@beamore.co.uk yet" : ""}${pre ? `; ${pre} clerk pre-check${pre === 1 ? "" : "s"} finished` : ""}`;
+    // last week's clerk review summaries, ready for Andy K's calls (written from Monday morning, a few per run, only in
+    // the time this run has left: each takes about half a minute)
+    const sums = await (await import("@/lib/reports/weekly-review")).writeWeekSummaries(admin, new Date().toLocaleDateString("en-CA", { timeZone: "Europe/London" }), Math.min(40_000, 220_000 - (Date.now() - started))).catch(() => 0);
+    const message = `${sums ? `${sums} clerk review summar${sums === 1 ? "y" : "ies"} written; ` : ""}${scan.found} new reports, ${scan.done} now have a PDF; ${check.checked} checked${check.failed ? `, ${check.failed} failed` : ""}${chased ? `; ${chased} clerk${chased === 1 ? "" : "s"} chased for missing reports` : ""}${fb.sent ? `; ${fb.sent} AI feedback email${fb.sent === 1 ? "" : "s"}` : ""}${fb.waiting ? "; AI feedback emails waiting: Gmail can't send as ai@beamore.co.uk yet" : ""}${pre ? `; ${pre} clerk pre-check${pre === 1 ? "" : "s"} finished` : ""}`;
     await admin.from("sync_runs").update({ finished_at: new Date().toISOString(), ok: !check.failed, message }).eq("id", run?.id);
     return NextResponse.json({ scan, check });
   } catch (e) {

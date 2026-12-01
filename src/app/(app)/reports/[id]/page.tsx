@@ -5,10 +5,8 @@ import { createClient, createServiceClient } from "@/lib/supabase/server";
 import { fd, fdt } from "@/lib/format";
 import { draftFor } from "@/lib/reports/pipeline";
 import { userConnection } from "@/lib/google-user";
-import { EXAMPLES, PROGRAMME_METHOD, SUMMARY_METHOD } from "@/lib/reports/examples";
-import { STANDARDS, STANDARD_KEYS, tipFor, type StandardsMet } from "@/lib/reports/standards";
 import type { ScorePart } from "@/lib/reports/score";
-import { assignChecker, sendReport, markDone, ignoreReport, checkAgain, sendClerkEmail, setVisitDate, claimReport, releaseReport, makeCleanPdf, holdReport, releaseHold, addRequests, requestDone, requestMissed, requestDrop } from "../actions";
+import { assignChecker, sendReport, markDone, ignoreReport, checkAgain, setVisitDate, claimReport, releaseReport, makeCleanPdf, holdReport, releaseHold, addRequests, requestDone, requestMissed, requestDrop } from "../actions";
 import { holdOf } from "@/lib/reports/hold";
 import { openRequests } from "@/lib/reports/requests";
 import { AskClerk } from "./ask-clerk";
@@ -19,65 +17,13 @@ export const maxDuration = 300;
 
 type Issue = { severity: "high" | "medium" | "low"; kind: string; text: string; near?: string | null; page?: number | null };
 
-/** A friendly note to the clerk: what had to be fixed in this report and what to do next time. */
-function clerkNote(r: Record<string, unknown>, sender: string, reminders: string[] = []) {
-  const clerk = ((r.clerks as { name?: string } | null)?.name ?? (r.clerk_name as string | null) ?? "").split(" ")[0];
-  const f = (r.fixes ?? {}) as { spelling?: { find: string; replace: string }[]; rotated?: number; shrunk?: number; stretched?: number; enlarged?: number; uniform?: number; mixed?: boolean; side_cm?: number | null; renamed?: string | null };
-  // things raised for the checker that a suggestion below already covers aren't repeated
-  const issues = ((r.issues ?? []) as Issue[]).filter((i) => i.severity !== "low" && i.kind !== "safety" && i.kind !== "programme" && i.kind !== "template" && !/^(Health and safety|Issues tracker):/.test(i.text));
-  // what was put right goes back to the clerk (Ronan, 15 Nov 2026), worded gently: "steer them in the right
-  // direction rather than saying do this or else"
-  const fixed = [
-    // every correction, so the clerk can see each mistake (Ronan, 16 Nov 2026); made straight into the text, no tracked changes (18 Nov 2026)
-    f.spelling?.length ? `${f.spelling.length} spelling/grammar correction${f.spelling.length === 1 ? "" : "s"}: ${f.spelling.map((s) => `"${s.find}" → "${s.replace}"`).join(", ")}` : null,
-    f.renamed ? `the file name, to match the other reports in the folder (now "${f.renamed}")` : null,
-    f.mixed ? `the photos, now all the same size (about ${f.side_cm ?? 6} cm wide)` : null,
-    f.stretched ? `${f.stretched} photo${f.stretched === 1 ? "" : "s"} that had stretched out of shape` : null,
-    f.enlarged ? `${f.enlarged} photo${f.enlarged === 1 ? "" : "s"} that were a bit small to see on the page` : null,
-    f.rotated ? `${f.rotated} photo${f.rotated === 1 ? "" : "s"} that were on their side` : null,
-    f.shrunk ? `the photo sizes, to bring the file down from ${(Number(r.size_before) / 1e6).toFixed(0)} MB` : null,
-  ].filter(Boolean) as string[];
-  const allIssues = (r.issues ?? []) as Issue[];
-  // Ronan's progress vs programme method, pushed whenever a report falls short of it (his email to all clerks, Aug 2024)
-  const programmeIssue = allIssues.some((i) => i.kind === "programme" && i.severity !== "low");
-  const dfe = ((f as { programme?: { dfe?: boolean } | null }).programme?.dfe) !== false;
-  const programmeHelp = programmeIssue && dfe, summaryHelp = programmeIssue && !dfe;
-  const st = (f as { standards?: StandardsMet | null }).standards ?? {};
-  // the DfE form can't be changed, so its tips say which box to use rather than what to add (Ronan, 15 Nov 2026)
-  const onDfeForm = (f as { programme?: { dfe?: boolean } | null }).programme?.dfe === true;
-  const missed = STANDARD_KEYS.filter((s) => st[s] === false && !(s === "summary" && summaryHelp));
-  const tips = ((r.clerk_points ?? []) as string[]).filter((t) => t && !(programmeIssue && /^(Progress (vs programme|summary)|On the (progress vs programme section|progress summary))/i.test(t)));
-  const photoHelp = !!(f.mixed || f.stretched || f.enlarged || allIssues.some((i) => i.kind === "photos" && i.severity !== "low"));
-  const detailHelp = allIssues.some((i) => i.kind === "vague" && i.severity !== "low");
-  // start with what they do well
-  const strengths = STANDARD_KEYS.filter((s) => st[s] === true).map((s) => STANDARDS[s].label.toLowerCase());
-  const praise = strengths.length >= 2 ? ` It's good to see ${strengths.slice(0, -1).slice(0, 2).join(", ")} and ${strengths[strengths.length - 1]} in there.` : "";
-  if (!fixed.length && !tips.length && !missed.length && !issues.length) return `Hi ${clerk},\n\nThanks for your report (${r.file_name}). It needed no changes before it went out. Great work.${praise}\n\nKind regards,\n${sender}`;
-  return [
-    `Hi ${clerk},`, "",
-    `Thanks for your report (${r.file_name}).${praise}`,
-    ...(fixed.length ? ["", "We tidied up a few small things before it went to the client:", ...fixed.map((x) => `- ${x}`)] : []),
-    ...(issues.length ? ["", "A couple of things we noticed:", ...issues.map((i) => `- ${i.text}`)] : []),
-    ...(tips.length ? ["", "A few suggestions for your next reports:", ...tips.map((x) => `- ${x}`)] : []),
-    // pictures from Christian's report where they'd help (the line becomes the picture when it's sent)
-    ...(photoHelp ? ["", EXAMPLES.photos.intro, EXAMPLES.photos.marker] : []),
-    ...(detailHelp ? ["", EXAMPLES.detail.intro, EXAMPLES.detail.marker] : []),
-    ...(programmeHelp ? ["", "Clients read the progress vs programme section closely, so it's well worth getting right. This is the approach that works well:", ...PROGRAMME_METHOD, "", EXAMPLES.programme.intro, EXAMPLES.programme.marker] : []),
-    ...(summaryHelp ? ["", ...SUMMARY_METHOD] : []),
-    // the best bits of everyone's reports this one doesn't do yet (standards.ts)
-    ...(missed.length ? ["", "We're bringing together the best bits of everyone's reports so we all work the same way. A few ideas that would make yours even better:", ...missed.map((s) => `- ${tipFor(s, onDfeForm)}`)] : []),
-    // asked before and still not done (Ronan, 23 Nov 2026): a gentle reminder rather than asking again as if new
-    ...(reminders.length ? ["", "A reminder of what we asked before, which isn't in this report yet:", ...reminders.map((t) => `- ${t}`)] : []),
-    "", "Thanks again. Any questions, just give me a shout.", "", "Kind regards,", sender,
-  ].join("\n");
-}
 const SEV: Record<string, [string, string]> = { high: ["Must check", "bad"], medium: ["Should fix", "warn"], low: ["Minor", "muted"] };
 
 /** One report: what the AI found, then approve and send it from your own email with the standard email. */
-export default async function ReportPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ error?: string; clerk?: string; asked?: string }> }) {
+export default async function ReportPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ error?: string; asked?: string }> }) {
   const me = await requireProfile();
   const { id } = await params;
-  const { error, clerk, asked } = await searchParams;
+  const { error, asked } = await searchParams;
   const db = await createClient();
   const { data: r } = await db.from("reports").select("*,projects(id,name),clerks(name,email)").eq("id", id).maybeSingle();
   if (!r) notFound();
@@ -99,7 +45,6 @@ export default async function ReportPage({ params, searchParams }: { params: Pro
   const open = ["new", "checking", "ready", "failed"].includes(r.status);
   const claim = liveClaim(r);
   const hold = holdOf(r);
-  const earlierAsks = requests.filter((q) => q.asked_on_report !== id);
   const nameOf = (pid: string | null) => (staff ?? []).find((s) => s.id === pid)?.full_name ?? null;
   const scoreParts = (((r.fixes ?? {}) as { score_parts?: ScorePart[] }).score_parts ?? []);
 
@@ -174,7 +119,6 @@ export default async function ReportPage({ params, searchParams }: { params: Pro
         </section>
       )}
       {error && <p className="callout bad">{error}</p>}
-      {clerk === "sent" && <p className="callout good">Sent to the clerk.</p>}
       {/* the note says "Check again", so the button is right beside it (Ronan, 20 Nov 2026: "we don't know where the check again button is") */}
       {r.error && r.status !== "failed" && (
         <div className="callout bad row" style={{ justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
@@ -263,8 +207,10 @@ export default async function ReportPage({ params, searchParams }: { params: Pro
         </section>
       </div>
 
+      {/* the "Email to the clerk" box went (Ronan, 1 Dec 2026: clerks were getting too many emails from the office about
+          their reports); Andy K goes through each clerk's week with them instead, on Reports > Clerk reviews */}
       {r.checked_at && (
-        <div className="grid2">
+        <div>
           <section className="panel">
             <h2>What was changed {typeof r.score === "number" && <span className={`pill ${r.score >= 85 ? "good" : r.score >= 70 ? "warn" : "bad"}`} title="Overall quality of the report, judged as a whole">{r.score}/100</span>}</h2>
             {(() => {
@@ -283,25 +229,6 @@ export default async function ReportPage({ params, searchParams }: { params: Pro
                 </ul>
               );
             })()}
-          </section>
-          <section className="panel" id="clerk">
-            <h2>Email to the clerk</h2>
-            {r.clerk_email_sent_at ? <p className="callout good">Sent to the clerk {fdt(r.clerk_email_sent_at)} by {nameOf(r.clerk_email_sent_by) ?? ""}.</p>
-              : <p className="small muted">What had to be fixed and what to do better next time, with example pictures where they help (each [Example – …] line becomes the picture; delete the line to leave it out). It never names other clerks or their reports. Change anything you like, then send it, or leave it.</p>}
-            {conn ? (
-              <form action={sendClerkEmail.bind(null, id)} className="form">
-                <div className="field"><label htmlFor="cto">To</label><input id="cto" name="to" defaultValue={(r.clerks as unknown as { email?: string } | null)?.email ?? ""} placeholder="the clerk's email" /></div>
-                <div className="field"><label htmlFor="csu">Subject</label><input id="csu" name="subject" defaultValue={`Your report: ${String(r.file_name).replace(/\.docx?$/i, "")}`} /></div>
-                <div className="field"><label htmlFor="cbo">Email</label><textarea id="cbo" name="body" rows={12} defaultValue={clerkNote(r, me.full_name ?? me.email, earlierAsks.map((q) => q.text))} /></div>
-                {open && !hold && (
-                  <label className="small" style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
-                    <input type="checkbox" name="hold" /> Hold the report until they&apos;ve sent the changes
-                    <input name="hold_reason" placeholder="What's been asked for (optional)" style={{ flex: "1 1 220px" }} />
-                  </label>
-                )}
-                <button className="btn">{r.clerk_email_sent_at ? "Send again" : "Send to the clerk"}</button>
-              </form>
-            ) : <textarea readOnly rows={10} style={{ width: "100%" }} defaultValue={clerkNote(r, me.full_name ?? me.email, earlierAsks.map((q) => q.text))} />}
           </section>
         </div>
       )}

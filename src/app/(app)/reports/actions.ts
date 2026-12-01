@@ -215,26 +215,3 @@ export async function saveSettings(form: FormData) {
   }).eq("id", 1);
   redirect("/reports/settings?saved=1");
 }
-
-/** The note to the clerk about their report: sent from the checker's own email when they click Send (edited or as drafted). */
-export async function sendClerkEmail(reportId: string, form: FormData) {
-  const me = await requireProfile();
-  const to = emails(form.get("to"));
-  if (!to.length) redirect(`/reports/${reportId}?error=${encodeURIComponent("Add the clerk's email address")}`);
-  const admin = createServiceClient();
-  try {
-    const { sendReportEmail } = await import("@/lib/google-user");
-    const { withExamples } = await import("@/lib/reports/examples");
-    // example lines left in the draft become the pictures from Christian's report
-    const body = String(form.get("body") ?? "");
-    const { html, inline } = await withExamples(admin, body);
-    await sendReportEmail(admin, me.id, { to, cc: emails(form.get("cc")), subject: String(form.get("subject") ?? "").trim(), body, ...(inline.length ? { html, inline } : {}) });
-  } catch (e) {
-    redirect(`/reports/${reportId}?error=${encodeURIComponent(e instanceof Error ? e.message : "Couldn't send")}`);
-  }
-  // "hold the report until they've sent the changes" ticked: on hold in the same go
-  const hold = form.get("hold") === "on" ? { hold_by: me.id, hold_at: new Date().toISOString(), hold_reason: String(form.get("hold_reason") ?? "").trim().slice(0, 500) || `Feedback emailed to the clerk ${new Date().toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "Europe/London" })}: waiting for their changes` } : {};
-  const { data: r } = await admin.from("reports").update({ clerk_email_sent_at: new Date().toISOString(), clerk_email_sent_by: me.id, ...hold }).eq("id", reportId).select("project_id,file_name").single();
-  if (r?.project_id) await admin.from("project_events").insert({ project_id: r.project_id, source: "team", kind: "Clerk feedback", who: me.full_name ?? me.email, body: `Feedback on ${r.file_name} emailed to ${to.join(", ")}` });
-  redirect(`/reports/${reportId}?clerk=sent`);
-}

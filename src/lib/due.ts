@@ -236,6 +236,17 @@ export async function buildDueList(db: SupabaseClient, me: Profile): Promise<Due
     if (waiting.length && director) items.push({ key: "portal-ai", kind: "Personnel", title: `${waiting.length} portal upload${waiting.length > 1 ? "s" : ""} waiting for AI reading`, detail: "Add ANTHROPIC_API_KEY in Vercel to switch on reading of certificates and invoices", due: t, link: "/clerk-portal", ...ownerOf(me.id, null) });
   }
 
+  // ---- weekly clerk calls (Ronan, 1 Dec 2026): Andy K goes through last week's reports with each clerk on the phone,
+  // instead of the office emailing them about every report. On his list from Monday until everyone's been called.
+  {
+    const { loadWeek, lastWeek } = await import("@/lib/reports/weekly-review");
+    const monday = lastWeek(t);
+    const [rs, { data: done }] = await Promise.all([loadWeek(db, monday), db.from("clerk_reviews").select("clerk_id").eq("week_start", monday).not("called_at", "is", null)]);
+    const toCall = new Set(rs.filter((r) => r.score !== null).map((r) => r.clerk_id));
+    for (const d of done ?? []) toCall.delete(d.clerk_id);
+    if (toCall.size) items.push({ key: `clerk-calls-${monday}`, kind: "Reports", title: `Weekly clerk calls: ${toCall.size} clerk${toCall.size === 1 ? "" : "s"} to go through last week's reports with`, detail: "Each clerk's reports, scores and a summary of what to go through", due: addDays(monday, 7), link: `/reports/clerks?week=${monday}`, ...ownerOf(null, "Andy") });
+  }
+
   // ---- the assistant: staff requests waiting for Ronan's OK
   if (director) {
     const { count } = await db.from("ai_requests").select("id", { count: "exact", head: true }).eq("status", "pending");
