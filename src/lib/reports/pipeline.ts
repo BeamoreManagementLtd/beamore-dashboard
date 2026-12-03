@@ -42,7 +42,107 @@ const GRAMMAR_SWAPS = [["was", "were"], ["is", "are"], ["has", "have"], ["their"
 const BOTH_RIGHT = [["adviser", "advisor"], ["advisers", "advisors"], ["judgement", "judgment"], ["acknowledgement", "acknowledgment"], ["focused", "focussed"], ["focusing", "focussing"], ["enquiry", "inquiry"], ["enquiries", "inquiries"], ["install", "instal"], ["installment", "instalment"], ["learned", "learnt"], ["spelled", "spelt"], ["dreamed", "dreamt"], ["burned", "burnt"], ["spoiled", "spoilt"], ["towards", "toward"], ["amongst", "among"], ["whilst", "while"], ["e-mail", "email"], ["on-site", "onsite"], ["sub-contractor", "subcontractor"], ["sub-contractors", "subcontractors"]].map((g) => new Set(g));
 export function isBothRight(find: string, replace: string) {
   const a = find.toLowerCase().trim(), b = replace.toLowerCase().trim();
-  return a !== b && BOTH_RIGHT.some((g) => g.has(a) && g.has(b));
+  if (a !== b && BOTH_RIGHT.some((g) => g.has(a) && g.has(b))) return true;
+  return isCompoundStyle(find, replace);
+}
+
+/**
+ * The same words joined up, hyphenated or written apart ("pullcord" / "pull cord", "clothes hanging benches" /
+ * "clothes-hanging benches"): a matter of style, not a mistake (Peter Lord, 3 Dec 2026: Burnside's re-check flagged both
+ * as spelling slips). Joining two short words stays a slip ("alot", "infact"): every word split off has to be 4 letters
+ * or more unless a hyphen is involved.
+ */
+export function isCompoundStyle(find: string, replace: string) {
+  const f = find.trim(), r = replace.trim();
+  if (f === r) return false;
+  const glue = /(?<=[A-Za-z])[\s-]+(?=[A-Za-z])/g;
+  if (f.replace(glue, "") !== r.replace(glue, "")) return false;
+  if (/[A-Za-z]-[A-Za-z]/.test(f) || /[A-Za-z]-[A-Za-z]/.test(r)) return true;
+  // which ever side is written apart: each piece of a word the other side joins up is 4+ letters
+  const fw = f.split(/\s+/), rw = r.split(/\s+/);
+  const apart = fw.length > rw.length ? fw : rw, joined = new Set((fw.length > rw.length ? rw : fw).map((w) => w.toLowerCase()));
+  return apart.filter((w) => !joined.has(w.toLowerCase())).every((w) => w.replace(/[^A-Za-z]/g, "").length >= 4);
+}
+
+const squash = (s: string) => s.replace(/\s+/g, " ").trim();
+const occurrences = (text: string, s: string) => { let n = 0; for (let i = text.indexOf(s); i >= 0 && s; i = text.indexOf(s, i + s.length)) n++; return n; };
+
+/**
+ * The same slip raised twice, once inside a longer one ("compound ." and "compound . facilities"): counted once. A shorter
+ * one that also turns up somewhere else in the report ("the site compound ." at the end of another line) is its own slip
+ * and stays.
+ */
+export function dedupeSlips<T extends { find: string }>(slips: T[], text: string): T[] {
+  const t = squash(text);
+  const seen = new Set<string>();
+  return slips.filter((s) => {
+    const f = squash(s.find);
+    if (!f || seen.has(f)) return false;
+    seen.add(f);
+    const inside = slips.filter((o) => o !== s && squash(o.find) !== f && squash(o.find).includes(f));
+    if (!inside.length) return true;
+    const covered = inside.reduce((n, o) => n + occurrences(t, squash(o.find)) * occurrences(squash(o.find), f), 0);
+    return occurrences(t, f) > covered;
+  });
+}
+
+/**
+ * A clerk checking the same report again after fixing it (Ronan, 3 Dec 2026: "it's really, really important that if
+ * somebody fixes the mistakes in their report and then checks it again, their score goes up"). The AI reads the whole
+ * report afresh each time and doesn't spot the same slips every run, so on its own a fixed report could come back with
+ * as many "new" slips as were put right (Peter Lord's Burnside re-check: "pullcord" and "clothes hanging benches"
+ * appeared, "helmet First aid" vanished though it was still there). Against the earlier check's text:
+ *  - a slip in wording that was already there and that the earlier check didn't raise isn't counted now (the clerk
+ *    hasn't touched it; it's listed as a tip only),
+ *  - a slip the earlier check raised that is still in the report stays on the list, even if the AI missed it this time,
+ *  - a slip it raised that has gone is fixed, so the count, and the mark, can only go down for what was put right or up
+ *    for what was newly written.
+ */
+export function spellingAgainstEarlier<T extends { find: string; replace: string }>(now: T[], text: string, earlier: { text: string; spelling: { find: string; replace: string }[] } | null) {
+  if (!earlier?.text) return { counted: now, tips: [] as T[], carried: [] as { find: string; replace: string }[] };
+  const t = squash(text), was = squash(earlier.text);
+  const raisedBefore = (f: string) => earlier.spelling.some((e) => { const x = squash(e.find); return x.includes(f) || f.includes(x); });
+  const counted: T[] = [], tips: T[] = [];
+  for (const s of now) {
+    const f = squash(s.find);
+    (was.includes(f) && !raisedBefore(f) ? tips : counted).push(s);
+  }
+  const carried = earlier.spelling.filter((e) => {
+    const x = squash(e.find);
+    return x && t.includes(x) && !counted.some((s) => { const f = squash(s.find); return f.includes(x) || x.includes(f); }) && !isBothRight(e.find, e.replace);
+  });
+  return { counted, tips, carried };
+}
+
+/**
+ * Whether two pre-checks on the same job are the same report, renamed while it was being fixed (Peter Lord's Highams Park,
+ * 28 Nov 2026: "…23 11 2026a.docx", "…23 11 2026.docx", "…23 11 2026 .docx"). The same name once spaces and a stray
+ * letter after the date are ignored, or the same report number at the start of the name.
+ */
+export function sameReportName(a: string, b: string) {
+  const key = (n: string) => n.replace(/\.docx?$/i, "").toLowerCase().replace(/(\d)[a-z]$/, "$1").replace(/[\s_]+/g, " ").trim();
+  if (key(a) === key(b)) return true;
+  const no = (n: string) => /^\s*(\d{1,4})\s*[-–_.\s]/.exec(n)?.[1];
+  const x = no(a), y = no(b);
+  return !!x && !!y && Number(x) === Number(y);
+}
+
+/** Marks the AI judges afresh each time, which on a re-check of the same report don't go down while the report hasn't been cut. */
+export const KEPT_ON_RECHECK = ["Quality of the information", "Progress vs programme", "Progress summary", "Best practices"];
+
+/**
+ * On a re-check of the same report, a mark the AI gave before isn't lost to the AI marking differently this time
+ * (Ronan, 3 Dec 2026). Only while the report is at least 90% as long as it was: one cut down can lose marks. Measured
+ * parts (photos, H&S items, the tracker, spelling) aren't touched: they move with what the clerk actually changed.
+ */
+export function keepEarlierMarks(parts: { label: string; got: number; of: number; note: string; improve?: string }[], earlier: { score_parts?: { label: string; got: number }[]; words?: number }[], words: number) {
+  const kept: string[] = [];
+  for (const p of parts) {
+    if (!KEPT_ON_RECHECK.includes(p.label)) continue;
+    const best = Math.max(-1, ...earlier.filter((e) => !e.words || words >= 0.9 * e.words).map((e) => e.score_parts?.find((x) => x.label === p.label)?.got ?? -1));
+    if (best > p.got) { p.got = best; p.note = `${p.note} (kept from your earlier check of this report)`; kept.push(p.label); }
+  }
+  return kept;
 }
 export function isSpellingSlip(find: string, replace: string) {
   const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9\s]/g, " ").split(/\s+/).filter(Boolean);
@@ -449,7 +549,7 @@ export async function checkOne(admin: SupabaseClient, id: string) {
   // must stay close to what was written (a typo, doubled word, capital, punctuation), never a different word
   ai.spelling = (ai.spelling ?? []).filter((s) => !isBothRight(s.find, s.replace));
   const heldBack = (ai.spelling ?? []).filter((s) => !isSpellingSlip(s.find, s.replace));
-  ai.spelling = (ai.spelling ?? []).filter((s) => isSpellingSlip(s.find, s.replace));
+  ai.spelling = dedupeSlips((ai.spelling ?? []).filter((s) => isSpellingSlip(s.find, s.replace)), r.paragraphs.map((x) => x.text).join("\n"));
   const spelt = trackSpelling(r, ai.spelling);
   // made straight into the clerk's own text, not left as red tracked changes: the report should look as if the clerk
   // wrote it that way; the dashboard lists every correction (Ronan, 18 Nov 2026)
@@ -461,8 +561,8 @@ export async function checkOne(admin: SupabaseClient, id: string) {
     if (rep.clerk_id) {
       const base = (n: string | null) => (n ?? "").replace(/\.docx?$/i, "").replace(/\s+/g, " ").trim().toLowerCase();
       const mine = new Set([base(rep.file_name), base(rep.renamed_from)].filter(Boolean));
-      const { data: pcs } = await admin.from("report_prechecks").select("file_name,fixes").eq("clerk_id", rep.clerk_id).eq("status", "done").gte("created_at", new Date(Date.now() - 7 * 864e5).toISOString());
-      for (const pc of pcs ?? []) if (mine.has(base(pc.file_name))) { const pf = (pc.fixes ?? {}) as { standards?: Record<string, boolean>; words?: number }; if (pf.standards) earned.push({ standards: pf.standards, words: pf.words ?? null }); }
+      const { data: pcs } = await admin.from("report_prechecks").select("file_name,project_id,fixes").eq("clerk_id", rep.clerk_id).eq("status", "done").gte("created_at", new Date(Date.now() - 7 * 864e5).toISOString());
+      for (const pc of pcs ?? []) if (mine.has(base(pc.file_name)) || (pc.project_id === rep.project_id && [rep.file_name, rep.renamed_from].some((n) => n && sameReportName(n, pc.file_name)))) { const pf = (pc.fixes ?? {}) as { standards?: Record<string, boolean>; words?: number }; if (pf.standards) earned.push({ standards: pf.standards, words: pf.words ?? null }); }
     } }
   const { issues, words, prog, hs, trk, monthlyTracker, parts, clerkPoints } = await judgeReport({ earned,
     r, ai, kind: rep.kind, monthly: isMonthly(rep), photoTarget: ((p?.details ?? {}) as { report_photos?: number }).report_photos ?? null, qualityOnly: (((p?.details ?? {}) as { quality_only_kinds?: string[] }).quality_only_kinds ?? []).includes(rep.kind), appendix: !!appendix, usual, reused, ourClient, endClient, stats, rawBytes: raw.length,
@@ -696,7 +796,7 @@ export async function judgeReport(x: {
     spelling: x.ai.spelling.length, spellingExamples: x.ai.spelling.slice(0, 4).map((s) => `"${s.find}" → "${s.replace}"`), words,
     hs: early ? null : hs, programme: prog ?? null, programmeGaps: progGaps.length, programmeTips: progGaps, standards: x.ai.standards ?? null,
     standardsMissed: STANDARD_KEYS.filter((k) => x.ai.standards?.[k] === false).map((k) => STANDARDS[k].label),
-    tracker: trk.tables ? trkProblems.length : trackerFile ? 0 : null, trackerProblems: trkProblems, trackerExpected: !early, renamed: !!x.nameFixed, renamedTo: x.nameFixed,
+    tracker: trk.tables ? trkProblems.length : trackerFile ? 0 : null, trackerProblems: trkProblems, trackerExpected: !early, trackerEmpty: !!trk.tables && !trk.items, renamed: !!x.nameFixed, renamedTo: x.nameFixed,
   });
   const clerkPoints = [
     // worded as friendly suggestions, not orders (Ronan, 15 Nov 2026: "steer them in the right direction")

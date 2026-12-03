@@ -4,7 +4,7 @@ import sharp from "sharp";
 import { driveClient } from "@/lib/google";
 import { readReport, photoStats, photoHashes, reusedCount, withoutTemplate, uncaptioned, unticked, uniformPhotos, trackerItems } from "./docx.mjs";
 import { checkReport } from "./check";
-import { judgeReport, isSpellingSlip, isBothRight, type EarnedStandards } from "./pipeline";
+import { judgeReport, isSpellingSlip, isBothRight, dedupeSlips, spellingAgainstEarlier, keepEarlierMarks, sameReportName, type EarnedStandards } from "./pipeline";
 import { scoreTotal } from "./score";
 import { isMonthly, lastDiaryOfMonth, compareTrackers, trackerGapText } from "./monthly";
 import { conventionName } from "./naming.mjs";
@@ -84,11 +84,13 @@ export async function precheckOne(admin: SupabaseClient, id: string) {
     } catch { template = null; }
   }
 
-  // the clerk's earlier checks of this same report (same file name, the last 3 days), so it's marked against the same
-  // list each time
-  const { data: before3 } = await admin.from("report_prechecks").select("issues,fixes")
-    .eq("clerk_id", pc.clerk_id).eq("file_name", pc.file_name).eq("status", "done").neq("id", pc.id)
-    .gte("created_at", new Date(Date.now() - 3 * 864e5).toISOString()).order("created_at", { ascending: false }).limit(3);
+  // the clerk's earlier checks of this same report (the last 3 days, on this job, even if renamed in between), so it's
+  // marked against the same list each time
+  let q3 = admin.from("report_prechecks").select("file_name,issues,fixes")
+    .eq("clerk_id", pc.clerk_id).eq("kind", pc.kind).eq("status", "done").neq("id", pc.id)
+    .gte("created_at", new Date(Date.now() - 3 * 864e5).toISOString()).order("created_at", { ascending: false }).limit(10);
+  q3 = pc.project_id ? q3.eq("project_id", pc.project_id) : q3.eq("file_name", pc.file_name);
+  const before3 = ((await q3).data ?? []).filter((b) => sameReportName(b.file_name, pc.file_name)).slice(0, 3);
   const earlierChecks = (before3 ?? []).map((b) => {
     const parts = (((b.fixes ?? {}) as { score_parts?: { label: string; got: number; of: number; improve?: string }[] }).score_parts ?? []);
     const q = parts.find((x) => x.label === "Quality of the information");
@@ -124,7 +126,12 @@ export async function precheckOne(admin: SupabaseClient, id: string) {
   const uniform = uniformPhotos(r, stats, await r.zip.file("word/_rels/document.xml.rels")!.async("string"));
   ai.spelling = (ai.spelling ?? []).filter((s) => !isBothRight(s.find, s.replace));
   const heldBack = (ai.spelling ?? []).filter((s) => !isSpellingSlip(s.find, s.replace));
-  ai.spelling = (ai.spelling ?? []).filter((s) => isSpellingSlip(s.find, s.replace));
+  const text = r.paragraphs.map((x) => x.text).join("\n");
+  ai.spelling = dedupeSlips((ai.spelling ?? []).filter((s) => isSpellingSlip(s.find, s.replace)), text);
+  // against the last check of this same report: unchanged wording isn't marked afresh, unfixed slips stay counted
+  const lastSame = (before3 ?? []).map((b) => (b.fixes ?? {}) as { text?: string; spelling?: { find: string; replace: string }[] }).find((f) => f.text) ?? null;
+  const sp = spellingAgainstEarlier(ai.spelling, text, lastSame ? { text: lastSame.text!, spelling: lastSame.spelling ?? [] } : null);
+  ai.spelling = [...sp.counted, ...sp.carried.map((s) => ({ ...s, p: null }))] as typeof ai.spelling;
   const monthly = isMonthly({ file_name: pc.file_name, folder_name: folderName });
 
   // best practices met in this same report's earlier checks stay met (Ronan, 30 Nov 2026: adding to a report must not
@@ -148,6 +155,9 @@ export async function precheckOne(admin: SupabaseClient, id: string) {
     },
   });
 
+  // a re-check of the same report keeps the marks the AI gave before for what hasn't changed (Ronan, 3 Dec 2026)
+  keepEarlierMarks(j.parts, (before3 ?? []).map((b) => (b.fixes ?? {}) as { score_parts?: { label: string; got: number }[]; words?: number }), j.words);
+  if (sp.tips.length) j.issues.push({ severity: "low", kind: "other", text: `Also worth a look (in wording unchanged since your last check, so not marked down): ${sp.tips.slice(0, 6).map((s) => `"${s.find}" → "${s.replace}"`).join("; ")}`, p: null });
   const beamore = await isBeamoreReport(r, p);
   await admin.from("report_prechecks").update({
     status: "done", checked_at: new Date().toISOString(), score: scoreTotal(j.parts), summary: ai.summary,
@@ -156,6 +166,8 @@ export async function precheckOne(admin: SupabaseClient, id: string) {
       spelling: ai.spelling.map((s) => ({ find: s.find, replace: s.replace })), wording: heldBack.map((s) => ({ find: s.find, replace: s.replace })),
       score_parts: j.parts, words: j.words, standards: ai.standards ?? null, photos: stats.count, mixed: !uniform.wasUniform, stretched: stats.stretched, sideways, renamed: nameFixed,
       report_number: ai.report_number, visit_date: ai.visit_date, mb: +(raw.length / 1e6).toFixed(1), beamore, summary: ai.summary,
+      // the wording as checked, so a re-check can tell what the clerk changed (the draft itself isn't kept)
+      text: text.slice(0, 150_000),
     },
     storage_path: null,
   }).eq("id", id);

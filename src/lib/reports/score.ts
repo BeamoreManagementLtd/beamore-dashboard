@@ -19,7 +19,9 @@ type In = {
   programme: { dfe: boolean; verdict: string; weekly_cqm?: boolean } | null; programmeGaps: number; programmeTips?: string[];
   standards: Record<string, boolean> | null; standardsMissed?: string[];
   /** tracker: kinds of problem found (photos in it, not coloured, closed without date/green/reason); null = no tracker */
-  tracker: number | null; trackerProblems?: string[]; trackerExpected: boolean; renamed: boolean; renamedTo?: string | null;
+  tracker: number | null; trackerProblems?: string[]; trackerExpected: boolean;
+  /** the report has a tracker table but nothing entered in it */
+  trackerEmpty?: boolean; renamed: boolean; renamedTo?: string | null;
 };
 
 const r1 = (n: number) => Math.round(Math.max(0, n) * 10) / 10;
@@ -94,14 +96,18 @@ export function scoreParts(x: In): ScorePart[] {
   parts.push({ label: "Best practices", of: 10, got: standardsMark(vals.filter(Boolean).length, vals.length), note: vals.length ? `${vals.filter(Boolean).length} of ${vals.length}` : "not judged",
     improve: missed.length ? `Missing: ${list(missed.map((m) => m.toLowerCase()))}` : undefined });
 
-  // tracker 7 (2 off per kind of problem; none at all when one's expected = 0), file name 3
-  const trk = x.tracker === null ? (x.trackerExpected ? 0 : 7) : Math.max(0, 7 - 2 * x.tracker);
+  // tracker 7 (2 off per kind of problem; none at all when one's expected = 0), file name 3. An empty tracker (headings
+  // only) is barely better than none, and one with items in it, however rough, always beats an empty one (Peter Lord's
+  // Burnside re-check, 3 Dec 2026: his empty tracker had scored 7, then filling it in with four items dropped it to 3)
+  const empty = !!x.trackerEmpty && x.trackerExpected;
+  const trk = x.tracker === null ? (x.trackerExpected ? 0 : 7) : empty ? 1 : x.tracker ? Math.max(2, 7 - 2 * x.tracker) : 7;
   const trkTips = [
     x.tracker === null && x.trackerExpected ? "Keep a running issues tracker at the end of every report" : "",
+    empty ? "Fill in the issues tracker at the end of the report: every open item, with the report and date it was raised" : "",
     ...(x.tracker ? (x.trackerProblems ?? []) : []),
     x.renamed ? `Name the file the same way as the others in the folder${x.renamedTo ? ` (e.g. "${x.renamedTo.replace(/\.docx?$/i, "")}")` : ""}` : "",
   ].filter(Boolean);
-  parts.push({ label: "Issues tracker and file name", of: 10, got: r1(trk + (x.renamed ? 0 : 3)), note: [x.tracker === null ? (x.trackerExpected ? "no issues tracker" : "") : x.tracker ? `${x.tracker} kind${x.tracker === 1 ? "" : "s"} of tracker problem` : "tracker done right", x.renamed ? "file name didn't follow the folder's pattern" : "file name right"].filter(Boolean).join("; "),
+  parts.push({ label: "Issues tracker and file name", of: 10, got: r1(trk + (x.renamed ? 0 : 3)), note: [x.tracker === null ? (x.trackerExpected ? "no issues tracker" : "") : empty ? "issues tracker empty" : x.tracker ? `${x.tracker} kind${x.tracker === 1 ? "" : "s"} of tracker problem` : "tracker done right", x.renamed ? "file name didn't follow the folder's pattern" : "file name right"].filter(Boolean).join("; "),
     improve: trkTips.length ? trkTips.join("; ") : undefined });
 
   return parts;
